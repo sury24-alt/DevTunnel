@@ -4,7 +4,6 @@ package connections
 import (
 	"errors"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -18,7 +17,8 @@ var (
 	ErrQuota    = errors.New("tunnel quota reached")
 )
 
-// Tunnel is one registered agent connection. Fields are immutable once added.
+// Tunnel is one registered agent connection. Exported fields are immutable
+// once added.
 type Tunnel struct {
 	Name       string
 	User       string
@@ -29,12 +29,16 @@ type Tunnel struct {
 	Limiter    *rate.Limiter
 	Since      time.Time
 
-	ready atomic.Bool
+	readyOnce sync.Once
+	ready     chan struct{}
 }
 
-// SetReady makes the tunnel visible to Lookup. It is separate from Add so
-// that the agent gets its WELCOME before any request.
-func (t *Tunnel) SetReady() { t.ready.Store(true) }
+// SetReady lets requests through. Until then they wait, so that the agent
+// gets its WELCOME before any request.
+func (t *Tunnel) SetReady() { t.readyOnce.Do(func() { close(t.ready) }) }
+
+// Ready is closed by SetReady.
+func (t *Tunnel) Ready() <-chan struct{} { return t.ready }
 
 type Registry struct {
 	maxPerUser, maxTotal int
@@ -50,6 +54,7 @@ func NewRegistry(maxPerUser, maxTotal int) *Registry {
 // Add registers t. An agent that reconnects before the gateway has noticed
 // its old connection died replaces that connection.
 func (r *Registry) Add(t *Tunnel) error {
+	t.ready = make(chan struct{})
 	r.mu.Lock()
 	old := r.byName[t.Name]
 	if old != nil && (old.User != t.User || old.InstanceID != t.InstanceID) {
@@ -88,10 +93,7 @@ func (r *Registry) Remove(t *Tunnel) {
 func (r *Registry) Lookup(name string) *Tunnel {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	if t := r.byName[name]; t != nil && t.ready.Load() {
-		return t
-	}
-	return nil
+	return r.byName[name]
 }
 
 func (r *Registry) Len() int {

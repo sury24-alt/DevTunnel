@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sury24-alt/devtunnel/gateway/connections"
@@ -43,6 +44,8 @@ type exchange struct {
 	tunnel *connections.Tunnel
 	client netip.Addr
 	https  bool
+	// uploaded is set once the request body has been read to the end.
+	uploaded atomic.Bool
 }
 
 var errResponseTimeout = errors.New("timed out waiting for the local application")
@@ -81,8 +84,28 @@ func (p *Proxy) Handler(client func(*http.Request) (addr netip.Addr, https bool)
 			fail(w, http.StatusTooManyRequests, "This tunnel is receiving too many requests.")
 			return
 		}
-		ctx := context.WithValue(r.Context(), ctxKey{}, &exchange{tunnel: t, client: addr, https: https})
-		rp.ServeHTTP(w, r.WithContext(ctx))
+		select {
+		case <-t.Ready():
+		case <-r.Context().Done():
+			return
+		}
+		ex := &exchange{tunnel: t, client: addr, https: https}
+		if r.ProtoMajor == 1 && hasBody(r) {
+			// By default Go reads the rest of an HTTP/1 request before it
+			// sends the response, which would hold back an application that
+			// answers early, for example to refuse a large upload.
+			rc := http.NewResponseController(w)
+			_ = rc.EnableFullDuplex()
+			defer func() {
+				if !ex.uploaded.Load() {
+					// Give the visitor a moment to read the response, then
+					// stop waiting for the rest of the upload.
+					_ = rc.Flush()
+					_ = rc.SetReadDeadline(time.Now().Add(time.Second))
+				}
+			}()
+		}
+		rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, ex)))
 	})
 }
 
@@ -251,6 +274,7 @@ func (p *Proxy) RoundTrip(req *http.Request) (*http.Response, error) {
 				st.Reset(protocol.ResetCancel)
 				return
 			}
+			ex.uploaded.Store(true)
 			_ = st.CloseWrite()
 		}()
 	case upgrade:

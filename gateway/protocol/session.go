@@ -92,26 +92,29 @@ func (s *Session) Run(ctx context.Context) error {
 // Done is closed when the session has ended.
 func (s *Session) Done() <-chan struct{} { return s.ctx.Done() }
 
-// Close ends the session, telling the peer why.
+// Close ends the session, telling the peer why. Streams fail at once, even if
+// the peer is unresponsive and the closing handshake has to time out.
 func (s *Session) Close(code websocket.StatusCode, reason string) {
+	s.abortStreams(ErrSessionClosed)
 	_ = s.ws.Close(code, reason)
 	s.fail(ErrSessionClosed)
 }
 
 func (s *Session) fail(err error) {
 	s.cancel(err)
+	s.abortStreams(fmt.Errorf("%w: %w", ErrSessionClosed, err))
+	_ = s.ws.CloseNow()
+}
+
+// abortStreams refuses new streams and fails the existing ones.
+func (s *Session) abortStreams(err error) {
 	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return
-	}
 	s.closed = true
 	streams := s.streams
 	s.streams = map[uint32]*Stream{}
 	s.mu.Unlock()
-	_ = s.ws.CloseNow()
 	for _, st := range streams {
-		st.abort(fmt.Errorf("%w: %w", ErrSessionClosed, err))
+		st.abort(err)
 	}
 }
 

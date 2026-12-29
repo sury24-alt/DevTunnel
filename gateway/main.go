@@ -45,7 +45,7 @@ func serveCmd(dir *string) *cobra.Command {
 	)
 	c := &cobra.Command{Use: "serve", Short: "Run the gateway", Args: cobra.NoArgs}
 	f := c.Flags()
-	f.StringVar(&cfg.PublicURL, "public-url", "https://localtest.me:8443", "base address; tunnels get its subdomains")
+	f.StringVar(&cfg.PublicURL, "public-url", "https://devtunnel.localhost:8443", "base address; tunnels get its subdomains")
 	f.StringVar(&listen, "listen", "127.0.0.1:8443", "address to listen on")
 	f.StringVar(&certFile, "tls-cert", "", "wildcard certificate chain (PEM); reloaded when renewed")
 	f.StringVar(&keyFile, "tls-key", "", "certificate's private key (PEM)")

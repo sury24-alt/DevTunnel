@@ -306,6 +306,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.reg.Remove(t)
+	defer t.SetReady() // on failure, waiting requests get an error at once
 	// Checked again after Add so that a concurrent revocation cannot miss it.
 	if !s.cfg.Keys.Active(t.KeyID) {
 		ws.Close(protocol.CloseRevoked, "API key revoked")
