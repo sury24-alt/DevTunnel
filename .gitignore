@@ -4,3 +4,6 @@
 *.pem
 *.key
 .devtunnel*/
+.venv/
+__pycache__/
+.*_cache/

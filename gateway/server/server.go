@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/sury24-alt/devtunnel/gateway/connections"
+	"github.com/sury24-alt/devtunnel/gateway/controlplane"
 	"github.com/sury24-alt/devtunnel/gateway/protocol"
 	"github.com/sury24-alt/devtunnel/gateway/proxy"
 	"github.com/sury24-alt/devtunnel/gateway/routing"
@@ -46,10 +48,12 @@ type Config struct {
 	PingInterval      time.Duration
 	KeyReload         time.Duration
 
-	Keys   *security.KeyStore
-	Names  *security.NameStore
-	Signer *security.Signer
-	Log    *slog.Logger
+	// Control replaces Keys and Names. Without it the gateway is standalone.
+	Control *controlplane.Client
+	Keys    *security.KeyStore
+	Names   *security.NameStore
+	Signer  *security.Signer
+	Log     *slog.Logger
 }
 
 type Server struct {
@@ -60,6 +64,7 @@ type Server struct {
 	apiLim *security.IPLimiter
 	public http.Handler
 	api    http.Handler
+	link   *controlplane.Link // nil when standalone
 }
 
 func orDefault[T comparable](v *T, d T) {
@@ -94,15 +99,32 @@ func New(cfg Config) (*Server, error) {
 		apiLim: security.NewIPLimiter(rate.Limit(cfg.APIRate), cfg.APIBurst),
 	}
 	p := &proxy.Proxy{Registry: s.reg, Signer: cfg.Signer, BaseDomain: s.domain, ResponseTimeout: cfg.ResponseTimeout, Log: cfg.Log}
+	if cfg.Control != nil {
+		s.link = controlplane.NewLink(cfg.Control, s.reg, cfg.Log)
+		p.Workspaces, p.Traffic = s.link.Workspaces, s.link.Traffic
+	}
 	s.public = p.Handler(s.client)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "tunnels": s.reg.Len()})
 	})
-	mux.HandleFunc("GET /agent/v1/whoami", s.withKey(s.whoami))
-	mux.HandleFunc("POST /agent/v1/tunnel-tokens", s.withKey(s.createTunnelToken))
-	mux.HandleFunc("POST /agent/v1/access-links", s.withKey(s.createAccessLink))
+	if s.link != nil {
+		forward := cfg.Control.Forward(func(r *http.Request) string { a, _ := s.client(r); return a.String() })
+		h := func(w http.ResponseWriter, r *http.Request) {
+			if !s.throttled(w, r) {
+				r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+				forward.ServeHTTP(w, r)
+			}
+		}
+		mux.HandleFunc("GET /agent/v1/whoami", h)
+		mux.HandleFunc("POST /agent/v1/tunnel-tokens", h)
+		mux.HandleFunc("POST /agent/v1/access-links", h)
+	} else {
+		mux.HandleFunc("GET /agent/v1/whoami", s.withKey(s.whoami))
+		mux.HandleFunc("POST /agent/v1/tunnel-tokens", s.withKey(s.createTunnelToken))
+		mux.HandleFunc("POST /agent/v1/access-links", s.withKey(s.createAccessLink))
+	}
 	mux.HandleFunc("GET /agent/v1/connect", s.connect)
 	s.api = mux
 	return s, nil
@@ -267,7 +289,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	claims, err := s.cfg.Signer.VerifyConnect(bearer(r))
-	if err != nil || !s.cfg.Keys.Active(claims.KeyID) {
+	if err != nil || !s.mayConnect(claims) {
 		apiError(w, http.StatusUnauthorized, security.ErrBadToken.Error())
 		return
 	}
@@ -291,8 +313,14 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		ws.Close(protocol.CloseForbidden, "token does not allow a public tunnel")
 		return
 	}
+	// Information only, but it is passed on, so keep it reasonable.
+	if hello.LocalPort < 0 || hello.LocalPort > 65535 {
+		hello.LocalPort = 0
+	}
+	hello.Version = hello.Version[:min(len(hello.Version), 64)]
 	t := &connections.Tunnel{
 		Name: claims.Tunnel, User: claims.Subject, KeyID: claims.KeyID,
+		ID: rand.Text(), TunnelID: claims.TunnelID, LocalPort: hello.LocalPort, Version: hello.Version,
 		InstanceID: hello.InstanceID, Public: hello.Public, Since: time.Now(),
 		Session: protocol.NewSession(ws, protocol.Config{MaxStreams: s.cfg.MaxStreams, PingInterval: s.cfg.PingInterval}),
 		Limiter: rate.NewLimiter(rate.Limit(s.cfg.TunnelRate), s.cfg.TunnelBurst),
@@ -305,10 +333,16 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		ws.Close(code, err.Error())
 		return
 	}
-	defer s.reg.Remove(t)
+	defer func() {
+		s.reg.Remove(t)
+		if s.link != nil {
+			s.link.Kick()
+		}
+	}()
 	defer t.SetReady() // on failure, waiting requests get an error at once
 	// Checked again after Add so that a concurrent revocation cannot miss it.
-	if !s.cfg.Keys.Active(t.KeyID) {
+	// With a control plane, the next sync covers this tunnel and ends it.
+	if !s.mayConnect(claims) {
 		ws.Close(protocol.CloseRevoked, "API key revoked")
 		return
 	}
@@ -321,8 +355,20 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 	log := s.cfg.Log.With("tunnel", t.Name, "user", t.User, "key_id", t.KeyID)
 	log.Info("tunnel connected", "public", t.Public, "agent_version", hello.Version)
 	t.SetReady()
+	if s.link != nil {
+		s.link.Kick()
+	}
 	err = t.Session.Run(ctx)
 	log.Info("tunnel disconnected", "after", time.Since(t.Since).Round(time.Millisecond).String(), "reason", err)
+}
+
+// mayConnect checks a key again when its token is used. A control plane
+// checked it when issuing the token, at most 2 minutes ago.
+func (s *Server) mayConnect(c *security.ConnectClaims) bool {
+	if s.link != nil {
+		return c.TunnelID != ""
+	}
+	return s.cfg.Keys.Active(c.KeyID)
 }
 
 // watchKeys applies changes made by the admin commands, ending the tunnels
@@ -358,7 +404,13 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, tlsCfg *tls.Config)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go s.watchKeys(ctx)
+	if s.link != nil {
+		stopped := make(chan struct{})
+		go func() { defer close(stopped); s.link.Run(ctx) }()
+		defer func() { cancel(); <-stopped; s.link.Finish() }()
+	} else {
+		go s.watchKeys(ctx)
+	}
 	done := make(chan error, 1)
 	go func() {
 		if tlsCfg != nil {
