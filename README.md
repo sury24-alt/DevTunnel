@@ -1,9 +1,31 @@
 # DevTunnel
 
-Secure remote development, collaborative debugging and network testing.
+Share the app on your laptop through an HTTPS address, debug it together with
+your team, and test how it behaves on a bad network.
 
-**Status: all five phases are built.** The containers for production have been
-run and tested on one computer, but not yet on a public server or with a real
+DevTunnel is a **full-stack web application with a command-line tool**:
+
+| Part | What it does | Built with |
+|---|---|---|
+| Dashboard | The website: workspaces, tunnels, routing, recordings, requests, network lab | Next.js, TypeScript |
+| Backend | Accounts, teams, permissions and the API behind the dashboard | Python, FastAPI, PostgreSQL, Redis |
+| Gateway | Receives visitors and passes their requests to the right laptop | Go, WebSocket |
+| CLI | `devtunnel`, which a developer runs next to their application | Go |
+| Worker | Runs generated browser tests in containers, and replays requests | Python, Celery, Playwright, Docker |
+
+```mermaid
+flowchart LR
+  visitor([Visitor]) -- HTTPS --> gateway[Gateway]
+  gateway <-- one WebSocket --> cli[CLI on your laptop]
+  cli --> app[Your app, localhost:3000]
+  you([You]) --> dashboard[Dashboard] --> backend[Backend]
+  gateway <--> backend
+  backend --> data[(PostgreSQL, Redis, S3)]
+  backend --> worker[Worker]
+```
+
+**Status:** all five phases are built. The production containers have been run
+and tested on one computer, but not yet on a public server or with a real
 Supabase project. No AI services are used.
 
 ## What works today
@@ -40,34 +62,64 @@ Supabase project. No AI services are used.
 
 ## Run it on your computer
 
-Needs Go 1.27, Node.js 22, Python 3.12 or later, and Docker.
+No server, domain or credit card is needed.
+
+### 1. Install these once
+
+[Git](https://git-scm.com/downloads), [Go 1.27](https://go.dev/dl/),
+[Node.js 22](https://nodejs.org/en/download),
+[Python 3.12 or later](https://www.python.org/downloads/) and
+[Docker Desktop](https://www.docker.com/products/docker-desktop/) (on Linux,
+Docker Engine with Compose). Start Docker before the next step.
+
+### 2. Start DevTunnel
+
+In any terminal, including the one inside VS Code or Antigravity:
 
 ```sh
-python3 scripts/dev.py
+git clone https://github.com/sury24-alt/devtunnel
+cd devtunnel
+python scripts/dev.py       # macOS and Linux: python3 scripts/dev.py
 ```
 
 The first run takes a few minutes. It creates `.env` with random secrets, starts
 PostgreSQL, Redis and file storage in Docker, and runs the backend, gateway,
-test worker and dashboard.
-Then:
+worker and dashboard. Wait for `DevTunnel is running`. Ctrl+C stops it, and
+`docker compose stop` stops the databases.
+
+### 3. Share an application
+
+The CLI is `bin/devtunnel`. On Windows, write `.\bin\devtunnel.exe` instead.
 
 1. Open <http://localhost:3001>, create an account and a workspace.
-2. Under **API keys**, create a key. Run the login command it shows, using
-   `bin/devtunnel`, and paste the key.
+2. Under **API keys**, create a key. In a second terminal, run the login command
+   it shows and paste the key.
 3. With your application on port 3000, run
    `bin/devtunnel expose --port 3000 --name my-web`.
 4. Under **Routing**, send `/` to that tunnel. **Open** on the overview page
    then shows your application at the shared address.
-5. Under **Bug recordings**, press **Record a bug** and open the link. When the
-   recording is saved, **Generate test** turns it into a test. The first test
-   run takes longer, because it downloads the browser image (about 1 GB).
-6. Under **Network lab**, press **Simulate a failure** and use your application.
-7. Under **Requests**, turn inspection on, use your application, open a request
-   and press **Send again**.
+
+### 4. Try the rest
+
+- **Bug recordings:** press **Record a bug** and open the link. When the
+  recording is saved, **Generate test** turns it into a test. The first test run
+  takes longer, because it downloads the browser image (about 1 GB).
+- **Network lab:** press **Simulate a failure** and use your application.
+- **Requests:** turn inspection on, use your application, open a request and
+  press **Send again**.
 
 Use Chrome, Edge or Firefox: they resolve `*.localhost` addresses by
 themselves. To share with people on other computers you need a server and a
 domain: see [docs/deployment.md](docs/deployment.md).
+
+### If it does not start
+
+| Message | What to do |
+|---|---|
+| `Please install: ...` | Install what it names, then open a new terminal |
+| `Please use Python 3.12 or later` | Check `python --version` |
+| Cannot connect to the Docker daemon | Start Docker Desktop and wait until it is running |
+| A port is already in use | Stop the program that uses it. DevTunnel needs 3001, 5432, 6379, 8000, 8080 and 8333 |
 
 ### Only the tunnel, without accounts
 
@@ -107,8 +159,17 @@ Some development servers refuse unknown hostnames.
 
 ## Measured performance
 
-See [docs/benchmarks.md](docs/benchmarks.md). These are results from one
-machine over loopback, not from a public deployment.
+On one machine with 4 CPU cores, over loopback:
+
+| Measurement | Result |
+|---|---|
+| Tunnels open at once | 50 of 50 reachable |
+| Requests in flight at once | 100, all successful |
+| Added by the gateway at P95, at 500 requests/s | 0.6 ms alone |
+| All 50 CLIs connected again after a gateway crash | within 2.6 to 2.9 s |
+
+These are not results of a public deployment, where distance adds to every
+request. All numbers and the method: [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Development
 
@@ -142,4 +203,4 @@ its path in `DEVTUNNEL_TEST_CHROMIUM`.
 | `scripts/dev.py` | Runs everything on one computer |
 | `tests/` | Integration, security, end-to-end, performance and production tests |
 | `infrastructure/` | Production containers, Nginx, Prometheus and Grafana |
-| `docs/` | [Architecture](docs/architecture.md), [API](docs/api-reference.md), [protocol](docs/protocol.md), [threat model](docs/threat-model.md), [deployment](docs/deployment.md) |
+| `docs/` | [Architecture](docs/architecture.md), [API](docs/api-reference.md), [protocol](docs/protocol.md), [threat model](docs/threat-model.md), [deployment](docs/deployment.md), [benchmarks](docs/benchmarks.md) |
