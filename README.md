@@ -2,9 +2,9 @@
 
 Secure remote development, collaborative debugging and network testing.
 
-**Status: phase 2 of 5.** The tunneling core, the team workspace and the
-dashboard work. Bug recording, the network lab and request replay are not built
-yet. No AI services are used.
+**Status: phase 3 of 5.** The tunneling core, the team workspace, and bug
+recording with generated tests work. The network lab and request replay are not
+built yet. No AI services are used.
 
 ## What works today
 
@@ -22,6 +22,14 @@ yet. No AI services are used.
   CORS settings.
 - A dashboard for tunnels, routing, team roles, API keys, traffic and an audit
   log. Removing a person ends their tunnels within seconds.
+- Bug recording: a tester opens a link, presses **Start recording** and shows
+  the bug. The team plays it back next to the errors and requests behind it. The
+  application needs no changes.
+- Request inspection, off until an admin turns it on. Passwords, tokens and
+  cookies are removed before anything is stored.
+- A recording becomes a Playwright test by fixed rules. After someone approves
+  its steps, it runs in a container without network access of its own, and
+  returns the result, a screenshot and a trace.
 
 ## Run it on your computer
 
@@ -32,7 +40,8 @@ python3 scripts/dev.py
 ```
 
 The first run takes a few minutes. It creates `.env` with random secrets, starts
-PostgreSQL and Redis in Docker, and runs the backend, gateway and dashboard.
+PostgreSQL, Redis and file storage in Docker, and runs the backend, gateway,
+test worker and dashboard.
 Then:
 
 1. Open <http://localhost:3001>, create an account and a workspace.
@@ -42,6 +51,9 @@ Then:
    `bin/devtunnel expose --port 3000 --name my-web`.
 4. Under **Routing**, send `/` to that tunnel. **Open** on the overview page
    then shows your application at the shared address.
+5. Under **Bug recordings**, press **Record a bug** and open the link. When the
+   recording is saved, **Generate test** turns it into a test. The first test
+   run takes longer, because it downloads the browser image (about 1 GB).
 
 Use Chrome, Edge or Firefox: they resolve `*.localhost` addresses by
 themselves. To share with people on other computers you need a server and a
@@ -94,15 +106,22 @@ machine over loopback, not from a public deployment.
 make test    # Go: vet and all tests, with the race detector
 .venv/bin/python -m pip install -r backend/requirements-dev.txt
 make test-backend    # Python, and backend + gateway + CLI together
+make recorder        # after changing sdk/browser-recorder
 make fuzz    # fuzz the protocol decoder
 make bench   # about 1 minute
 ```
+
+The tests of bug recording need Docker, and Chromium from
+`.venv/bin/python -m playwright install chromium`. To use another Chromium, put
+its path in `DEVTUNNEL_TEST_CHROMIUM`.
 
 | Path | Contents |
 |---|---|
 | `agent/` | CLI: commands, login, connection, forwarding to the local port |
 | `gateway/` | Public server: protocol, routing, proxy, security, link to the backend |
 | `backend/` | FastAPI control plane: accounts, workspaces, names, routes, traffic |
+| `sdk/browser-recorder/` | Script that records a bug in the tester's browser |
+| `workers/` | Test generator, and the worker that runs tests in containers |
 | `apps/dashboard/` | Next.js dashboard |
 | `scripts/dev.py` | Runs everything on one computer |
 | `tests/` | Integration, security, end-to-end and performance tests |

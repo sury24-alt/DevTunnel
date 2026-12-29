@@ -59,7 +59,8 @@ Back up the data directory and keep it private: it holds the signing secret.
 These steps have been run only on one development machine so far. Container
 images and a full server setup are planned for phase 5.
 
-You need PostgreSQL 16 or later, Redis, and a Supabase project. In Supabase,
+You need PostgreSQL 16 or later, Redis, S3-compatible storage with a private
+bucket, Docker for the test worker, and a Supabase project. In Supabase,
 use asymmetric JWT signing keys: tokens signed with the legacy shared secret are
 refused. Copy `.env.example` to `.env`, readable only by the service user, and
 set:
@@ -71,18 +72,23 @@ set:
 | `DEVTUNNEL_SUPABASE_URL`, `DEVTUNNEL_SUPABASE_PUBLISHABLE_KEY` | From the Supabase project |
 | `DEVTUNNEL_SIGNING_SECRET`, `DEVTUNNEL_GATEWAY_TOKEN` | Two different random values, for example from `openssl rand -hex 32` |
 | `DEVTUNNEL_DATABASE_URL`, `DEVTUNNEL_REDIS_URL` | Your databases |
+| `DEVTUNNEL_S3_ENDPOINT`, `DEVTUNNEL_S3_BUCKET`, `DEVTUNNEL_S3_ACCESS_KEY`, `DEVTUNNEL_S3_SECRET_KEY` | Your storage |
 | `DEVTUNNEL_PUBLIC_URL` | `https://devtunnel.example` |
 | `DEVTUNNEL_DASHBOARD_URL` | The dashboard's address, on a **different domain** from the tunnels |
 | `DEVTUNNEL_API_URL` | `http://127.0.0.1:8000` |
 
-With those variables set for all three processes:
+With those variables set for all four processes:
 
 ```sh
 alembic -c backend/alembic.ini upgrade head
 uvicorn backend.main:app --port 8000
+celery -A workers.app worker --pool threads --concurrency 2
 devtunnel-gateway serve ... --control-plane-url http://127.0.0.1:8000
 cd apps/dashboard && npm ci && npm run build && npm start
 ```
+
+The worker needs access to Docker, and builds the browser image on its first
+run. Each running test may use 2 GB of memory and 2 CPUs.
 
 Keep the backend off the internet: only the gateway and the dashboard talk to
 it. Put a reverse proxy with TLS in front of the dashboard, and have it set

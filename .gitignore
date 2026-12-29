@@ -7,3 +7,4 @@
 .venv/
 __pycache__/
 .*_cache/
+node_modules/

@@ -3,7 +3,7 @@ import uuid
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import delete, func, select
 
-from backend import cache
+from backend import cache, storage
 from backend.api.deps import ClientIp, CurrentUser, Db
 from backend.config import get_settings
 from backend.models import Membership, Role, User, Workspace
@@ -18,7 +18,8 @@ router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 def _out(w: Workspace, role: str) -> WorkspaceOut:
     return WorkspaceOut(
         id=w.id, name=w.name, slug=w.slug, public=w.public, allow_public_tunnels=w.allow_public_tunnels,
-        created_at=w.created_at, role=Role(role), url=get_settings().tunnel_url(w.slug),
+        inspect_requests=w.inspect_requests, created_at=w.created_at, role=Role(role),
+        url=get_settings().tunnel_url(w.slug),
     )  # fmt: skip
 
 
@@ -74,6 +75,7 @@ def remove(workspace_id: uuid.UUID, user: CurrentUser, db: Db, ip: ClientIp) -> 
     db.execute(delete(Workspace).where(Workspace.id == w.id))
     db.commit()
     cache.routes_changed()
+    storage.delete_prefix(storage.workspace_prefix(w.id))
 
 
 @router.post("/{workspace_id}/access-links")

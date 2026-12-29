@@ -79,6 +79,55 @@ writes whose `Origin` is not its own address.
 Accounts come from Supabase Auth. `DEVTUNNEL_AUTH_MODE=local` stores them in
 PostgreSQL instead, and is refused outside development.
 
+## From a bug to a test (phase 3)
+
+```
+tester's browser ──> gateway ──> backend ──> PostgreSQL, S3 storage
+  recorder.js                       │
+                                  Redis queue
+                                    v
+                    worker ──stdin/stdout── container: Playwright, no network
+                      └──────> gateway ──> agent ──> application
+```
+
+### Recording
+
+1. A recording link carries a signed token for one recording. The gateway keeps
+   it in an HttpOnly cookie and adds one script tag to the HTML pages it serves
+   to this visitor. The application needs no changes.
+2. Nothing is recorded until the visitor presses **Start recording**. The script
+   then records the page with rrweb, plus steps (clicks, typing, navigation)
+   and errors. Each step has several ways to find its element, the most
+   readable first.
+3. The visitor can point at an element and say what it should show. That becomes
+   the check that fails while the bug is there.
+4. The script removes secrets, then uploads in numbered chunks to the
+   application's own address. The gateway passes them to the backend.
+
+Typed text is hidden unless the creator of the link chose to record it.
+Passwords, card numbers and similar fields are always hidden.
+
+### Request inspection
+
+The gateway copies requests of recordings, and all requests of workspaces that
+turned on inspection. It removes secrets by header, field and parameter name,
+and sends the rest to the backend. It keeps only JSON and form bodies up to
+32 KB, because only those can be checked. If the backend is slow, copies are
+dropped; visitors never wait for them.
+
+### Generated tests
+
+A test is a list of steps in the database. Its Python code is always generated
+from them, with every value escaped, so nobody can store code of their own.
+Changing a step cancels the approval.
+
+The worker runs a test in a Docker container with no network, a read-only disk,
+no privileges, and limits on memory, CPU, processes and time. Playwright's
+browser uses a SOCKS proxy inside the container, whose data travels over the
+container's stdin and stdout. The worker opens the real connections: to the
+tested address, and to public addresses on ports 80 and 443 for fonts and
+scripts from a CDN.
+
 ## State
 
 | Data | Standalone gateway | With the control plane |
@@ -87,17 +136,28 @@ PostgreSQL instead, and is refused outside development.
 | Who is connected, for display | – | Redis, expires after 15 seconds |
 | API keys, names | JSON files, mode 0600 | PostgreSQL |
 | Workspaces, members, invitations, routes, audit log | – | PostgreSQL |
+| Recordings' events, screenshots, traces | – | S3 storage, 30 days |
+| Steps, errors, tests, runs | – | PostgreSQL; recordings and runs 30 days |
+| Inspected requests | – | PostgreSQL, 24 hours and at most 2,000 per workspace; those of a recording as long as the recording |
 | Traffic per tunnel and minute | – | PostgreSQL, 30 days |
 | Rate limits | Gateway memory | Gateway memory for tunnels; Redis for the API |
 | Signing secret | File or `DEVTUNNEL_SIGNING_SECRET` | `DEVTUNNEL_SIGNING_SECRET`, on both |
 
-Redis holds nothing that cannot be rebuilt within seconds.
+Redis also queues test runs, by ID only. If it loses its data, waiting runs are
+reported as failed and can be started again. Everything else in it is rebuilt
+within seconds.
 
 ## Known limits
 
 - One gateway process. The backend records which gateway owns a tunnel, but
   gateways do not forward requests to each other yet.
 - HTTP and WebSocket only; no raw TCP tunnels.
+- A recording covers one tab. Steps inside iframes and file uploads do not
+  become test steps.
+- The recorder does not run in applications whose Content-Security-Policy
+  forbids scripts from their own address and uses no nonce.
+- Playback loads images and styles from their original address, so those behind
+  a private tunnel can be missing.
 - WebTransport and HTTP/2 to the local application are not supported.
 - Response times are measured until the first byte, and grouped into buckets, so
   the P95 is an estimate.
