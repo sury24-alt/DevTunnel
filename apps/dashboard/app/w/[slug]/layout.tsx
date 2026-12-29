@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, ArrowLeftRight, Cable, ChevronsUpDown, Clapperboard, FlaskConical, KeyRound, LogOut, Plus, ScrollText, Settings, Split, Users } from "lucide-react";
+import { Activity, ArrowLeftRight, Cable, ChevronsUpDown, Clapperboard, FlaskConical, KeyRound, LogOut, Plus, RotateCw, ScrollText, Settings, Split, Unplug, Users } from "lucide-react";
 import Link from "next/link";
 import { useParams, usePathname } from "next/navigation";
 import { DropdownMenu } from "radix-ui";
@@ -11,8 +11,8 @@ import { NewWorkspaceForm } from "@/components/new-workspace";
 import { Empty, Loaded } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
-import { useWorkspaces, WorkspaceContext } from "@/hooks/use-workspace";
-import { atLeast, get, type Role, type User, type Workspace } from "@/lib/api";
+import { useList, useWorkspaces, WorkspaceContext } from "@/hooks/use-workspace";
+import { atLeast, get, type Fault, type Role, type User, type Workspace } from "@/lib/api";
 import { signOut } from "@/lib/sign-out";
 import { cn } from "@/lib/utils";
 
@@ -23,6 +23,8 @@ const PAGES: { path: string; label: string; icon: typeof Activity; needs?: Role 
   { path: "/recordings", label: "Bug recordings", icon: Clapperboard },
   { path: "/tests", label: "Tests", icon: FlaskConical, needs: "developer" },
   { path: "/requests", label: "Requests", icon: ArrowLeftRight, needs: "developer" },
+  { path: "/replays", label: "Replays", icon: RotateCw, needs: "developer" },
+  { path: "/lab", label: "Network lab", icon: Unplug },
   { path: "/team", label: "Team", icon: Users },
   { path: "/keys", label: "API keys", icon: KeyRound, needs: "developer" },
   { path: "/audit", label: "Audit log", icon: ScrollText, needs: "admin" },
@@ -65,6 +67,8 @@ function Sidebar({ all, current }: { all: Workspace[]; current: Workspace }) {
   const pathname = usePathname();
   const base = `/w/${current.slug}`;
   const { data: me } = useSWR<User>("/me", get);
+  // Shown on every page: a forgotten fault looks like a real one.
+  const faults = useList<Fault>("faults", 5000).data?.filter((f) => f.active).length ?? 0;
   const [creating, setCreating] = useState(false);
   const item = "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-[highlighted]:bg-muted [&_svg]:size-4";
   return (
@@ -115,6 +119,11 @@ function Sidebar({ all, current }: { all: Workspace[]; current: Workspace }) {
               )}
             >
               <Icon aria-hidden /> {label}
+              {path === "/lab" && faults > 0 && (
+                <span className="ml-auto rounded-full bg-warning px-1.5 text-xs font-medium text-background tabular-nums">
+                  {faults} <span className="sr-only">active</span>
+                </span>
+              )}
             </Link>
           );
         })}

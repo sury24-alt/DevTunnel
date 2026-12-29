@@ -41,6 +41,13 @@ Send `Authorization: Bearer <access token>`. Errors have the form
 | POST | `/tests/run` | Run an approved test | developer |
 | GET | `/tests/runs/{run}/{file}` | Screenshot or trace | developer |
 | DELETE | `/tests/{id}` | Delete | developer |
+| POST | `/faults` | Simulate a failure for 1 to 60 minutes | developer |
+| GET | `/faults?workspace_id=` | List active and ended ones | viewer |
+| DELETE | `/faults/{id}` | Stop | developer |
+| POST | `/replay` | Send an inspected request again | developer |
+| GET | `/replay?workspace_id=`, `/replay/{id}` | List; both answers and their differences | developer |
+| PATCH | `/replay/{id}` | Fields that the comparison ignores | developer |
+| DELETE | `/replay/{id}` | Delete | developer |
 | GET | `/metrics?workspace_id=&hours=1\|24\|168` | Traffic summary | viewer |
 | GET | `/audit-logs?workspace_id=&before=` | Audit history, newest first | admin |
 
@@ -50,4 +57,22 @@ Three more groups are not for general use: `/agent/v1`, which the CLI reaches
 through the gateway; `/recorder/v1`, which the recording script reaches the same
 way; and `/internal/v1`, which only the gateway may call.
 
-Request replay and fault simulation come in phase 4.
+## Faults
+
+```json
+{"workspace_id": "…", "tunnel_id": null, "path_prefix": "/api", "percent": 50,
+ "minutes": 10, "fault": {"kind": "latency", "delay_ms": 3000, "jitter_ms": 500}}
+```
+
+Without `tunnel_id`, the fault applies at the shared address. The kinds are
+`latency` (`delay_ms`, `jitter_ms`), `bandwidth` (`kb_per_second`), `timeout`
+(`after_ms`), `reset` (`after_ms`), `cut` (`after_bytes`) and `http_error`
+(`status`: 429, 500, 502, 503 or 504; `retry_after`). Simulated HTTP errors carry the
+header `X-Devtunnel-Fault`.
+
+## Replay
+
+`{"request_id": 12}` repeats a request as it was. `host`, `path`, `headers` and
+`body` replace parts of it. Methods other than GET, HEAD and OPTIONS need
+`"may_change_data": true`. The answer comes later: ask `/replay/{id}` until
+`status` is `done` or `error`.

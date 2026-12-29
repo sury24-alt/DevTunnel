@@ -116,6 +116,7 @@ export type RequestSummary = {
   status: number;
   duration_ms: number;
   recording_id: string | null;
+  fault: FaultKind | null;
 };
 export type HttpMessage = {
   headers: [string, string][];
@@ -152,6 +153,59 @@ export type TestDetail = Test & {
   problems: { step: number | null; message: string }[];
   code: string;
   runs: Run[];
+};
+
+// Types below mirror backend/schemas/network.py.
+
+export type FaultKind = "latency" | "bandwidth" | "timeout" | "reset" | "cut" | "http_error";
+export type Fault = {
+  id: string;
+  host: string;
+  path_prefix: string;
+  percent: number;
+  kind: FaultKind;
+  settings: Record<string, number>;
+  hits: number;
+  created_by: string | null;
+  created_at: string;
+  expires_at: string;
+  active: boolean;
+};
+export type Exchange = {
+  host: string;
+  at: string;
+  method: string;
+  path: string;
+  status: number;
+  duration_ms: number;
+  fault: FaultKind | null;
+  request: HttpMessage;
+  response: HttpMessage;
+};
+export type Verdict = "same" | "different" | "unknown";
+export type Difference = {
+  part: "status" | "header" | "body";
+  field: string;
+  change: "changed" | "added" | "removed";
+  before: string | null;
+  after: string | null;
+};
+export type Replay = {
+  id: string;
+  host: string;
+  method: string;
+  path: string;
+  status: "queued" | "running" | "done" | "error";
+  message: string;
+  created_by: string | null;
+  created_at: string;
+  verdict: Verdict | null;
+};
+export type ReplayDetail = Replay & {
+  original: Exchange;
+  result: Exchange | null;
+  ignore: string[];
+  comparison: { verdict: Verdict; differences: Difference[]; more: number; ignored: number; notes: string[] } | null;
 };
 
 export class ApiError extends Error {
