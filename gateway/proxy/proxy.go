@@ -32,6 +32,8 @@ const (
 
 type Proxy struct {
 	Registry        *connections.Registry
+	Workspaces      *routing.Workspaces  // nil without a control plane
+	Traffic         *connections.Traffic // nil without a control plane
 	Signer          *security.Signer
 	BaseDomain      string
 	ResponseTimeout time.Duration
@@ -44,6 +46,8 @@ type exchange struct {
 	tunnel *connections.Tunnel
 	client netip.Addr
 	https  bool
+	prefix string // to remove from the path
+	start  time.Time
 	// uploaded is set once the request body has been read to the end.
 	uploaded atomic.Bool
 }
@@ -68,15 +72,43 @@ func (p *Proxy) Handler(client func(*http.Request) (addr netip.Addr, https bool)
 		}
 		name, ok := routing.Subdomain(r.Host, p.BaseDomain)
 		var t *connections.Tunnel
+		var ws *routing.Workspace
 		if ok {
-			t = p.Registry.Lookup(name)
-		}
-		if t == nil {
-			fail(w, http.StatusNotFound, "No tunnel is connected at this address.")
-			return
+			if t = p.Registry.Lookup(name); t == nil {
+				ws = p.Workspaces.Lookup(name)
+			}
 		}
 		addr, https := client(r)
-		if !t.Public && !p.authorize(w, r, t, https) {
+		prefix := ""
+		switch {
+		case t != nil:
+			if !t.Public && !p.authorize(w, r, https, func(tok string) (*security.VisitClaims, error) {
+				return p.Signer.VerifyVisit(tok, t.User, t.Name)
+			}) {
+				return
+			}
+		case ws != nil:
+			if !ws.Public && !p.authorize(w, r, https, func(tok string) (*security.VisitClaims, error) {
+				return p.Signer.VerifyWorkspaceVisit(tok, ws.ID, ws.Slug)
+			}) {
+				return
+			}
+			route := ws.Match(r.URL.EscapedPath())
+			if route == nil {
+				fail(w, http.StatusNotFound, "This workspace has no route for this path.")
+				return
+			}
+			// The owner is checked because the name may have changed hands
+			// since the routes were last fetched.
+			if t = p.Registry.Lookup(route.Tunnel); t == nil || t.User != ws.ID {
+				fail(w, http.StatusServiceUnavailable, "The service behind this path is not connected right now.")
+				return
+			}
+			if route.StripPrefix && route.PathPrefix != "/" {
+				prefix = route.PathPrefix
+			}
+		default:
+			fail(w, http.StatusNotFound, "No tunnel is connected at this address.")
 			return
 		}
 		if !t.Limiter.Allow() {
@@ -89,7 +121,7 @@ func (p *Proxy) Handler(client func(*http.Request) (addr netip.Addr, https bool)
 		case <-r.Context().Done():
 			return
 		}
-		ex := &exchange{tunnel: t, client: addr, https: https}
+		ex := &exchange{tunnel: t, client: addr, https: https, prefix: prefix, start: time.Now()}
 		if r.ProtoMajor == 1 && hasBody(r) {
 			// By default Go reads the rest of an HTTP/1 request before it
 			// sends the response, which would hold back an application that
@@ -109,13 +141,14 @@ func (p *Proxy) Handler(client func(*http.Request) (addr netip.Addr, https bool)
 	})
 }
 
-// authorize lets a visitor into a private tunnel, or writes the refusal.
-func (p *Proxy) authorize(w http.ResponseWriter, r *http.Request, t *connections.Tunnel, https bool) bool {
+// authorize lets a visitor with a valid access token in, or writes the
+// refusal.
+func (p *Proxy) authorize(w http.ResponseWriter, r *http.Request, https bool, verify func(string) (*security.VisitClaims, error)) bool {
 	valid := func(tok string) (*security.VisitClaims, bool) {
 		if tok == "" {
 			return nil, false
 		}
-		c, err := p.Signer.VerifyVisit(tok, t.User, t.Name)
+		c, err := verify(tok)
 		return c, err == nil
 	}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
@@ -143,7 +176,7 @@ func (p *Proxy) authorize(w http.ResponseWriter, r *http.Request, t *connections
 			return true
 		}
 	}
-	fail(w, http.StatusUnauthorized, "This tunnel is private. Ask its owner for an access link.")
+	fail(w, http.StatusUnauthorized, "This address is private. Ask its owner for an access link.")
 	return false
 }
 
@@ -175,6 +208,18 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 	out := pr.Out
 	out.URL.RawQuery = pr.In.URL.RawQuery // keep it byte for byte
 	out.Host = pr.In.Host
+	out.Header.Del("X-Forwarded-Prefix")
+	if ex.prefix != "" {
+		// The route matched the escaped path, so it starts with the prefix.
+		rest := strings.TrimPrefix(out.URL.EscapedPath(), ex.prefix)
+		if rest == "" {
+			rest = "/"
+		}
+		out.URL.RawPath = rest
+		out.URL.Path, _ = url.PathUnescape(rest) // it was parsed before
+		// Lets the application build links that lead back to it.
+		out.Header.Set("X-Forwarded-Prefix", ex.prefix)
+	}
 	// The gateway's credentials are none of the application's business.
 	out.Header.Del(AccessHeader)
 	stripCookies(out.Header)
@@ -215,6 +260,10 @@ func stripCookies(h http.Header) {
 }
 
 func (p *Proxy) modifyResponse(resp *http.Response) error {
+	ex := resp.Request.Context().Value(ctxKey{}).(*exchange)
+	// Measured until the response starts, so that long downloads and event
+	// streams do not distort it.
+	p.Traffic.Record(ex.tunnel, resp.StatusCode, time.Since(ex.start))
 	resp.Header.Set("X-Robots-Tag", "noindex, nofollow")
 	// Without this, one tunnel could set cookies that browsers would send to
 	// every other tunnel. Removing Domain keeps the cookie on its own host.
@@ -361,7 +410,9 @@ func (p *Proxy) handleError(w http.ResponseWriter, r *http.Request, err error) {
 	if r.Context().Err() != nil {
 		return // the visitor left
 	}
-	p.Log.Info("request failed", "tunnel", r.Context().Value(ctxKey{}).(*exchange).tunnel.Name, "error", err)
+	ex := r.Context().Value(ctxKey{}).(*exchange)
+	p.Log.Info("request failed", "tunnel", ex.tunnel.Name, "error", err)
+	p.Traffic.Record(ex.tunnel, http.StatusBadGateway, time.Since(ex.start))
 	switch {
 	case errors.Is(err, errResponseTimeout):
 		fail(w, http.StatusGatewayTimeout, "The local application did not respond in time.")
