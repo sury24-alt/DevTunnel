@@ -12,7 +12,7 @@ from backend.api.deps import Db, from_gateway
 from backend.models import ServiceRoute, Tunnel, Workspace
 from backend.schemas import GatewayRoute, GatewayWorkspace, SyncIn, SyncOut
 from backend.schemas.debugging import CapturedRequests
-from backend.services import metrics, requests
+from backend.services import faults, metrics, requests
 from backend.services.access import active_keys
 from backend.services.tunnels import forget_unused
 from workers.app import app as queue
@@ -73,6 +73,8 @@ def sync(body: SyncIn, db: Db) -> SyncOut:
             )
         )
     )
+    faults.count(db, body.fault_hits)
+    simulate = faults.in_force(db, {t.workspace_id for t in body.tunnels})
     db.commit()
     cache.set_live(body.gateway_id, live)
 
@@ -80,7 +82,7 @@ def sync(body: SyncIn, db: Db) -> SyncOut:
     # gateway fetch once too often, never once too few.
     version = cache.routes_version()
     workspaces = None if version == body.routes_version else _routing(db)
-    return SyncOut(close=close, routes_version=version, workspaces=workspaces, inspect=inspect)
+    return SyncOut(close=close, routes_version=version, workspaces=workspaces, inspect=inspect, faults=simulate)
 
 
 @router.post("/requests", status_code=204)

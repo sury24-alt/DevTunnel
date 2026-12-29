@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     max_recording_bytes: int = 30 * 1024 * 1024
     max_tests_per_workspace: int = 200
     max_active_runs_per_workspace: int = 3
+    max_active_faults_per_workspace: int = 20
+    max_active_replays_per_workspace: int = 5
+    max_replays_per_workspace: int = 200
 
     @model_validator(mode="after")
     def check(self) -> Self:

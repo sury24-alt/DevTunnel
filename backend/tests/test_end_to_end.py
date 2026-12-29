@@ -298,6 +298,164 @@ def test_websocket_through_a_route(world: World, stack: SimpleNamespace):
             assert c.recv(timeout=5) == "/chat hi"
 
 
+# --- Failures on purpose, and requests sent again
+
+
+WORKER = [sys.executable, "-m", "celery", "-A", "workers.app", "--quiet", "worker", "--pool", "threads"]
+
+
+class Orders:
+    """An API whose second version answers differently."""
+
+    def __init__(self) -> None:
+        self.version = 1
+        self.seen: list[tuple[str, str, dict[str, str], str]] = []
+        orders = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+                orders.seen.append((self.command, self.path, dict(self.headers), body))
+                total = 500 if orders.version == 1 else 400
+                data = json.dumps({"total": total, "at": time.time_ns(), "api_key": f"key-{time.time_ns()}"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_port
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+@pytest.fixture
+def orders() -> Iterator[Orders]:
+    o = Orders()
+    yield o
+    o.server.shutdown()
+
+
+def test_network_lab(world: World, stack: SimpleNamespace, orders: Orders):
+    ann = world.person("ann")
+    ws = world.workspace(ann)
+    login(stack, world, "ann", ann, ws)
+    stack.expose("ann", orders.port, "--name", "shop", "--public")
+    tunnel = ann.get("/tunnels", workspace_id=ws["id"])[0]
+    ann.patch(f"/workspaces/{ws['id']}", {"inspect_requests": True})
+    assert stack.browse("shop").status_code == 200
+
+    def simulate(path: str = "/api", **fault: Any) -> str:
+        made = ann.post(
+            "/faults", {"workspace_id": ws["id"], "tunnel_id": tunnel["id"], "path_prefix": path, "fault": fault}
+        )
+        time.sleep(2.5)  # until the gateway's next report
+        return made["id"]
+
+    def timed(path: str) -> float:
+        start = time.monotonic()
+        assert stack.browse("shop", path, timeout=20).status_code == 200
+        return time.monotonic() - start
+
+    slow = simulate(kind="latency", delay_ms=1500)
+    assert timed("/api/orders") >= 1.5
+    assert timed("/apis") < 1, "other paths are not affected"
+
+    # The newest of two equal faults applies.
+    limited = simulate(kind="http_error", status=429, retry_after=9)
+    before = len(orders.seen)
+    r = stack.browse("shop", "/api/orders")
+    assert (r.status_code, r.headers["retry-after"], r.headers["x-devtunnel-fault"]) == (429, "9", "http_error")
+    lost = simulate(kind="reset")
+    with pytest.raises(httpx.RemoteProtocolError):
+        stack.browse("shop", "/api/orders")
+    assert len(orders.seen) == before, "neither reached the application"
+    hung = simulate(kind="timeout", after_ms=700)
+    with pytest.raises(httpx.RemoteProtocolError):
+        stack.browse("shop", "/api/orders", timeout=20)
+    assert len(orders.seen) == before + 1, "its answer was lost, not the request"
+
+    for f in (slow, limited, lost, hung):
+        ann.delete(f"/faults/{f}")
+    time.sleep(2.5)
+    assert timed("/api/orders") < 1
+    hits = {f["id"]: f["hits"] for f in ann.get("/faults", workspace_id=ws["id"])}
+    assert hits == {slow: 1, limited: 1, lost: 1, hung: 1}
+    requests = lambda: ann.get("/requests", workspace_id=ws["id"])  # noqa: E731
+    until(lambda: len(requests()) >= 6, "the captured requests")
+    kinds = [(r["fault"], r["status"]) for r in reversed(requests()) if r["fault"]]
+    assert kinds == [("latency", 200), ("http_error", 429), ("reset", 0), ("timeout", 0)]
+    # Failures that we made up are not held against the application.
+    m = ann.get("/metrics", workspace_id=ws["id"])
+    assert (m["requests"], m["errors"]) == (3, 0)
+
+
+def test_replay_shows_what_changed(
+    world: World,
+    stack: SimpleNamespace,
+    procs: list[subprocess.Popen],
+    orders: Orders,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(get_settings(), "public_url", stack.base)
+    ann = world.person("ann")
+    ws = world.workspace(ann)
+    login(stack, world, "ann", ann, ws)
+    stack.expose("ann", orders.port, "--name", "shop")
+    ann.patch(f"/workspaces/{ws['id']}", {"inspect_requests": True})
+    time.sleep(2.5)
+    tunnel = ann.get("/tunnels", workspace_id=ws["id"])[0]
+    token = ann.post(f"/tunnels/{tunnel['id']}/access-links", {"ttl_seconds": 60}, 200)["url"].split("=")[1]
+    with httpx.Client(trust_env=False) as c:
+        c.post(
+            f"http://127.0.0.1:{stack.port}/api/orders%2F7?q=a%20b;c",
+            headers={
+                "Host": f"shop.devtunnel.localhost:{stack.port}", "X-Devtunnel-Access": token, "X-Shop": "7",
+                "Origin": f"http://shop.devtunnel.localhost:{stack.port}", "Authorization": "Bearer first-secret",
+            },
+            json={"coupon": "SAVE", "password": "first-secret"},
+        ).raise_for_status()  # fmt: skip
+    source = until(lambda: ann.get("/requests", workspace_id=ws["id"]), "the captured request")[0]["id"]
+    procs.append(subprocess.Popen(WORKER, cwd=ROOT, env={**os.environ, "DEVTUNNEL_PUBLIC_URL": stack.base}))
+
+    def replay(**kw: Any) -> dict[str, Any]:
+        body = {"coupon": "SAVE", "password": PASSWORD}
+        r = ann.post("/replay", {"request_id": source, "may_change_data": True, "body": json.dumps(body), **kw}, 202)
+        done = lambda: (x := ann.get(f"/replay/{r['id']}"))["status"] in ("done", "error") and x  # noqa: E731
+        return until(done, "the replay", 30)
+
+    same = replay()
+    assert same["status"] == "done", same["message"]
+    # The two API keys differ, but both are hidden, so only the time is left.
+    assert [d["field"] for d in same["comparison"]["differences"]] == ["at"]
+    assert PASSWORD not in json.dumps(same)
+    first, second = orders.seen
+    assert first[:2] == second[:2] == ("POST", "/api/orders%2F7?q=a%20b;c")
+    assert json.loads(second[3])["password"] == PASSWORD
+    assert (second[2]["X-Shop"], second[2]["Origin"], second[2]["Host"]) == ("7", first[2]["Origin"], first[2]["Host"])
+    assert "Authorization" not in second[2], "it was not kept, so it cannot be repeated"
+    assert "devtunnel-" not in json.dumps(second[2]).lower()
+
+    ann.patch(f"/replay/{same['id']}", {"ignore": ["at"]})
+    assert ann.get(f"/replay/{same['id']}")["verdict"] == "same"
+    orders.version = 2
+    changed = replay(headers=[["Authorization", "Bearer mine"], ["Content-Type", "application/json"]])
+    assert [(d["field"], d["before"], d["after"]) for d in changed["comparison"]["differences"]] == [
+        ("total", "500", "400")
+    ]
+    assert orders.seen[-1][2]["Authorization"] == "Bearer mine"
+
+    ann.post("/faults", {"workspace_id": ws["id"], "tunnel_id": tunnel["id"], "fault": {"kind": "reset"}})
+    time.sleep(2.5)
+    broken = replay()
+    assert (broken["status"], broken["result"]["status"], broken["result"]["fault"]) == ("done", 0, "reset")
+
+
 # --- From a bug to a test that proves it is fixed
 
 

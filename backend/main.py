@@ -13,12 +13,14 @@ from backend import cache, storage
 from backend.api import (
     agent,
     auth,
+    faults,
     gateway,
     insights,
     keys,
     members,
     recorder,
     recordings,
+    replay,
     requests,
     routes,
     tests,
@@ -38,7 +40,7 @@ app = FastAPI(
     openapi_url="/openapi.json" if docs else None,
 )
 app.add_middleware(HardeningMiddleware)
-for module in (auth, workspaces, members, tunnels, routes, keys, insights, recordings, requests, tests):
+for module in (auth, workspaces, members, tunnels, routes, keys, insights, recordings, requests, tests, faults, replay):
     app.include_router(module.router, prefix="/api/v1")
 app.include_router(agent.router)
 app.include_router(gateway.router)

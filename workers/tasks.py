@@ -8,10 +8,10 @@ from sqlalchemy.orm import Session
 
 from backend import storage
 from backend.db import engine
-from backend.models import Recording, TestCase, TestRun
+from backend.models import Fault, Recording, Replay, TestCase, TestRun
 from backend.schemas.debugging import TestStep
 from backend.services import hosts, requests
-from workers import test_generator
+from workers import replay, test_generator
 from workers.app import app
 from workers.test_runner import Job, RunnerError, run
 
@@ -19,6 +19,8 @@ log = logging.getLogger(__name__)
 
 RECORDING_RETENTION = timedelta(days=30)
 RUN_RETENTION = timedelta(days=30)
+REPLAY_RETENTION = timedelta(days=30)
+FAULT_RETENTION = timedelta(days=7)
 
 
 @app.task(name="run_test")  # type: ignore[untyped-decorator]
@@ -66,11 +68,19 @@ def run_test(run_id: str) -> None:
         db.commit()
 
 
+@app.task(name="replay")  # type: ignore[untyped-decorator]
+def replay_request(replay_id: str) -> None:
+    replay.run(uuid.UUID(replay_id))
+
+
 @app.task(name="cleanup")  # type: ignore[untyped-decorator]
 def cleanup() -> None:
     now = datetime.now(UTC)
     with Session(engine()) as db:
         requests.forget_old(db)
+        db.execute(delete(Replay).where(Replay.created_at < now - REPLAY_RETENTION))
+        db.execute(update(Replay).where(Replay.created_at < now - replay.STALE).values(pending=None))
+        db.execute(delete(Fault).where(Fault.expires_at < now - FAULT_RETENTION))
         # Their tab was closed, or the link was never used.
         db.execute(
             update(Recording)
