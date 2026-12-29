@@ -56,13 +56,15 @@ func OpenKeyStore(dir string) (*KeyStore, error) {
 
 // Reload rereads the file. On error the previous keys stay in effect.
 func (ks *KeyStore) Reload() error {
+	// Locked while reading too: otherwise a key created or revoked meanwhile
+	// would be replaced by what the file said before.
+	ks.mu.Lock()
+	defer ks.mu.Unlock()
 	keys := map[string]Key{}
 	if err := readJSON(ks.path, &keys); err != nil {
 		return err
 	}
-	ks.mu.Lock()
 	ks.keys = keys
-	ks.mu.Unlock()
 	return nil
 }
 
