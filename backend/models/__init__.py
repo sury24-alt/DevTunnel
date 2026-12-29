@@ -14,6 +14,7 @@ from sqlalchemy import (
     Identity,
     Index,
     Integer,
+    LargeBinary,
     String,
     UniqueConstraint,
     func,
@@ -222,7 +223,8 @@ class InspectedRequest(Base):
     at: Mapped[datetime]
     method: Mapped[str]
     path: Mapped[str]
-    status: Mapped[int]  # 0 if the visitor left before an answer
+    status: Mapped[int]  # 0 if the connection ended before an answer
+    fault: Mapped[str | None] = mapped_column(String(16))  # what the network lab did to it
     duration_ms: Mapped[float]
     request: Mapped[dict[str, Any]]
     response: Mapped[dict[str, Any]]
@@ -272,6 +274,53 @@ class TestRun(Base):
     created_at: Mapped[datetime] = _created()
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
+
+
+class Fault(Base):
+    """A failure that the gateway simulates for a while."""
+
+    __tablename__ = "faults"
+    __table_args__ = (Index("ix_faults_workspace", "workspace_id", "created_at"),)
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    # The tunnel name or workspace address whose visitors are affected.
+    host: Mapped[str] = mapped_column(String(50))
+    path_prefix: Mapped[str] = mapped_column(String(200))
+    percent: Mapped[int]
+    kind: Mapped[str] = mapped_column(String(16))
+    settings: Mapped[dict[str, Any]]
+    hits: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    created_at: Mapped[datetime] = _created()
+    expires_at: Mapped[datetime]  # moved to the present when somebody stops it
+
+
+class Replay(Base):
+    """A request sent again. It has its own copies of both answers, because
+    inspected requests are deleted after a day."""
+
+    __tablename__ = "replays"
+    __table_args__ = (
+        CheckConstraint("status in ('queued', 'running', 'done', 'error')", name="status"),
+        Index("ix_replays_workspace", "workspace_id", "created_at"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    host: Mapped[str] = mapped_column(String(50))  # where it was sent
+    method: Mapped[str]
+    path: Mapped[str]  # of the original
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    message: Mapped[str] = mapped_column(default="", server_default="")
+    # Both as schemas.network.Exchange, redacted by the gateway.
+    original: Mapped[dict[str, Any]]
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    # What to send, encrypted because it may hold passwords that somebody
+    # filled in. Removed when the worker takes the job.
+    pending: Mapped[bytes | None] = mapped_column(LargeBinary)
+    # Fields that the comparison leaves out.
+    ignore: Mapped[list[str]] = mapped_column(ARRAY(String), default=list, server_default="{}")
+    created_at: Mapped[datetime] = _created()
 
 
 class AuditLog(Base):

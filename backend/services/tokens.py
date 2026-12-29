@@ -17,6 +17,7 @@ CONNECT_TTL = 120
 ACCESS_PARAM = "__devtunnel_access"
 RECORD_PARAM = "__devtunnel_record"
 RECORD_AUDIENCE = "devtunnel-record"
+REPLAY_AUDIENCE = "devtunnel-replay"
 # The gateway refuses tokens "issued in the future", so allow for its clock
 # being a little behind ours.
 CLOCK_SKEW = 30
@@ -77,6 +78,11 @@ def record_link(workspace_id: uuid.UUID, visit_url: str, name: str, recording_id
     """Extends an access link so that it also offers to record a bug."""
     token, _ = _sign(RECORD_AUDIENCE, workspace_id, ttl, tunnel=name, rid=str(recording_id))
     return f"{visit_url}&{urlencode({RECORD_PARAM: token})}"
+
+
+def replay_mark(workspace_id: uuid.UUID, name: str, replay_id: uuid.UUID, ttl: int) -> str:
+    """Makes the gateway report a request as the answer to a replay."""
+    return _sign(REPLAY_AUDIENCE, workspace_id, ttl, tunnel=name, rpl=str(replay_id))[0]
 
 
 def verify_record(token: str) -> tuple[uuid.UUID, uuid.UUID] | None:

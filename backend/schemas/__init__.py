@@ -264,6 +264,7 @@ class SyncIn(BaseModel):
     tunnels: list[LiveTunnel]
     traffic: list[TrafficDelta]
     routes_version: str = ""
+    fault_hits: dict[uuid.UUID, Annotated[int, Field(ge=0, le=2**62)]] = {}
 
 
 class GatewayRoute(BaseModel):
@@ -279,6 +280,18 @@ class GatewayWorkspace(BaseModel):
     routes: list[GatewayRoute]
 
 
+class GatewayFault(Out):
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    host: str
+    path_prefix: str
+    percent: int
+    kind: str
+    settings: dict[str, Any]
+    # A duration, because the gateway's clock may differ from ours.
+    ttl_seconds: float
+
+
 class SyncOut(BaseModel):
     close: list[str]
     routes_version: str
@@ -286,3 +299,4 @@ class SyncOut(BaseModel):
     workspaces: list[GatewayWorkspace] | None
     # Workspaces whose requests the gateway should capture.
     inspect: list[uuid.UUID]
+    faults: list[GatewayFault]
