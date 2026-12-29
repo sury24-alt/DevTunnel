@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -64,6 +65,11 @@ func loginCmd() *cobra.Command {
 			server, err := config.NormalizeServer(server)
 			if err != nil {
 				return err
+			}
+			if caFile != "" { // saved, so it must work from any directory
+				if caFile, err = filepath.Abs(caFile); err != nil {
+					return err
+				}
 			}
 			key, err := readKey(cmd.ErrOrStderr())
 			if err != nil {
