@@ -1,15 +1,18 @@
 """DevTunnel control plane. Run with: uvicorn backend.main:app"""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 import redis
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from kombu.exceptions import OperationalError as QueueError
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import DataError, IntegrityError, OperationalError
 from starlette.exceptions import HTTPException
 
-from backend import cache, storage
+from backend import cache, metrics, storage
 from backend.api import (
     agent,
     auth,
@@ -31,15 +34,25 @@ from backend.api.deps import Db
 from backend.config import get_settings
 from backend.middleware import HardeningMiddleware
 
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    metrics.watch_queue()
+    metrics.serve()
+    yield
+
+
 docs = get_settings().env == "development"
 app = FastAPI(
     title="DevTunnel control plane",
     version="1",
+    lifespan=lifespan,
     docs_url="/docs" if docs else None,
     redoc_url=None,
     openapi_url="/openapi.json" if docs else None,
 )
 app.add_middleware(HardeningMiddleware)
+app.add_middleware(metrics.MetricsMiddleware)
 for module in (auth, workspaces, members, tunnels, routes, keys, insights, recordings, requests, tests, faults, replay):
     app.include_router(module.router, prefix="/api/v1")
 app.include_router(agent.router)
@@ -65,6 +78,12 @@ async def validation_error(_: Request, e: RequestValidationError) -> JSONRespons
         for x in e.errors()
     )
     return _error(400, "; ".join(problems))
+
+
+@app.exception_handler(DataError)
+async def unstorable(_: Request, e: DataError) -> JSONResponse:
+    # A NUL character or a number out of range, wherever it may appear.
+    return _error(400, "a value contains characters or numbers that cannot be stored")
 
 
 @app.exception_handler(IntegrityError)

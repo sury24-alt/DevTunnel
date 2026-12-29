@@ -142,14 +142,16 @@ class CapturedRequest(BaseModel):
     at: AwareDatetime
     method: str
     path: str
-    status: int
+    status: Annotated[int, Field(ge=0, le=999)]
     duration_ms: float
     request: CapturedMessage
     response: CapturedMessage
 
 
 class CapturedRequests(BaseModel):
-    requests: list[CapturedRequest]
+    # Checked one by one, so that one team's odd request cannot cost the others
+    # in the same report theirs.
+    requests: list[Any]
 
 
 class RequestOut(Out):

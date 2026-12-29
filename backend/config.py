@@ -36,6 +36,13 @@ class Settings(BaseSettings):
     s3_access_key: str = "devtunnel"
     s3_secret_key: SecretStr = SecretStr(DEV_S3_SECRET)
 
+    # Where the backend and the worker answer Prometheus, for example
+    # 127.0.0.1:9101. Each needs its own; empty turns it off.
+    metrics_listen: str = Field("", pattern=r"^$|^[^:]*:\d{1,5}$")
+
+    # The image that tests run in. Empty: the worker builds it on first use.
+    runner_image: str = ""
+
     api_rate_per_minute: int = 600
     auth_rate_per_minute: int = 20
 
