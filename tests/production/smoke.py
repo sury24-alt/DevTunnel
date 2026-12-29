@@ -176,6 +176,9 @@ def stack(keep: bool, build: bool) -> Iterator[tuple[Path, Callable[..., str]]]:
         yield ca, compose
     except BaseException:
         subprocess.run([*base, "logs", "--tail", "40", "--no-color"], env=env, stdout=sys.stderr)
+        if shutil.which("ss"):  # "address already in use" does not say by whom
+            ports = "( sport = :80 or sport = :443 or sport = :3000 )"
+            subprocess.run(["ss", "--tcp", "--all", "--numeric", "--extended", "--processes", ports], stdout=sys.stderr)
         raise
     finally:
         if keep:
