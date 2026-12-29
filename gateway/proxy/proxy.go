@@ -1,0 +1,362 @@
+// Package proxy forwards public HTTP requests to agents.
+package proxy
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httputil"
+	"net/netip"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/sury24-alt/devtunnel/gateway/connections"
+	"github.com/sury24-alt/devtunnel/gateway/protocol"
+	"github.com/sury24-alt/devtunnel/gateway/routing"
+	"github.com/sury24-alt/devtunnel/gateway/security"
+)
+
+const (
+	// AccessParam carries an access token in a shared link.
+	AccessParam = "__devtunnel_access"
+	// AccessHeader carries an access token from API clients.
+	AccessHeader = "X-Devtunnel-Access"
+
+	cookieSecure   = "__Host-devtunnel_access"
+	cookieInsecure = "devtunnel_access" // plain-HTTP development only
+)
+
+type Proxy struct {
+	Registry        *connections.Registry
+	Signer          *security.Signer
+	BaseDomain      string
+	ResponseTimeout time.Duration
+	Log             *slog.Logger
+}
+
+type ctxKey struct{}
+
+type exchange struct {
+	tunnel *connections.Tunnel
+	client netip.Addr
+	https  bool
+}
+
+var errResponseTimeout = errors.New("timed out waiting for the local application")
+
+// Handler returns the public request handler. Client and https describe the
+// real visitor, after any trusted reverse proxy.
+func (p *Proxy) Handler(client func(*http.Request) (addr netip.Addr, https bool)) http.Handler {
+	rp := &httputil.ReverseProxy{
+		Rewrite:        p.rewrite,
+		Transport:      http.RoundTripper(p),
+		FlushInterval:  -1, // forward every chunk at once: SSE, streaming SSR
+		ModifyResponse: p.modifyResponse,
+		ErrorHandler:   p.handleError,
+		ErrorLog:       slog.NewLogLogger(p.Log.Handler(), slog.LevelDebug),
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect || !strings.HasPrefix(r.URL.Path, "/") {
+			fail(w, http.StatusBadRequest, "Unsupported request.")
+			return
+		}
+		name, ok := routing.Subdomain(r.Host, p.BaseDomain)
+		var t *connections.Tunnel
+		if ok {
+			t = p.Registry.Lookup(name)
+		}
+		if t == nil {
+			fail(w, http.StatusNotFound, "No tunnel is connected at this address.")
+			return
+		}
+		addr, https := client(r)
+		if !t.Public && !p.authorize(w, r, t, https) {
+			return
+		}
+		if !t.Limiter.Allow() {
+			w.Header().Set("Retry-After", "1")
+			fail(w, http.StatusTooManyRequests, "This tunnel is receiving too many requests.")
+			return
+		}
+		ctx := context.WithValue(r.Context(), ctxKey{}, &exchange{tunnel: t, client: addr, https: https})
+		rp.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// authorize lets a visitor into a private tunnel, or writes the refusal.
+func (p *Proxy) authorize(w http.ResponseWriter, r *http.Request, t *connections.Tunnel, https bool) bool {
+	valid := func(tok string) (*security.VisitClaims, bool) {
+		if tok == "" {
+			return nil, false
+		}
+		c, err := p.Signer.VerifyVisit(tok, t.User, t.Name)
+		return c, err == nil
+	}
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		if tok := r.URL.Query().Get(AccessParam); tok != "" {
+			if c, ok := valid(tok); ok {
+				http.SetCookie(w, &http.Cookie{
+					Name: cookieName(https), Value: tok, Path: "/", Expires: c.ExpiresAt.Time,
+					HttpOnly: true, Secure: https, SameSite: http.SameSiteLaxMode,
+				})
+				// Redirect so that the token does not stay in the address
+				// bar, in history or in Referer headers.
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Referrer-Policy", "no-referrer")
+				w.Header().Set("Location", withoutAccessParam(r.URL))
+				w.WriteHeader(http.StatusSeeOther)
+				return false
+			}
+		}
+	}
+	if _, ok := valid(r.Header.Get(AccessHeader)); ok {
+		return true
+	}
+	for _, c := range r.CookiesNamed(cookieName(https)) {
+		if _, ok := valid(c.Value); ok {
+			return true
+		}
+	}
+	fail(w, http.StatusUnauthorized, "This tunnel is private. Ask its owner for an access link.")
+	return false
+}
+
+func cookieName(https bool) string {
+	if https {
+		return cookieSecure
+	}
+	return cookieInsecure
+}
+
+func withoutAccessParam(u *url.URL) string {
+	parts := strings.Split(u.RawQuery, "&")
+	kept := parts[:0]
+	for _, s := range parts {
+		if k, _, _ := strings.Cut(s, "="); k != AccessParam && s != "" {
+			kept = append(kept, s)
+		}
+	}
+	// A leading "//" or "/\" would make browsers treat the path as a host.
+	loc := "/" + strings.TrimLeft(u.EscapedPath(), `/\`)
+	if len(kept) > 0 {
+		loc += "?" + strings.Join(kept, "&")
+	}
+	return loc
+}
+
+func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
+	ex := pr.In.Context().Value(ctxKey{}).(*exchange)
+	out := pr.Out
+	out.URL.RawQuery = pr.In.URL.RawQuery // keep it byte for byte
+	out.Host = pr.In.Host
+	// The gateway's credentials are none of the application's business.
+	out.Header.Del(AccessHeader)
+	stripCookies(out.Header)
+	proto := "http"
+	if ex.https {
+		proto = "https"
+	}
+	out.Header.Del("X-Real-Ip")
+	out.Header.Set("X-Forwarded-For", ex.client.String())
+	out.Header.Set("X-Forwarded-Host", pr.In.Host)
+	out.Header.Set("X-Forwarded-Proto", proto)
+	if hasBody(out) {
+		// An upgrade with a body cannot be told apart from upgraded data.
+		out.Header.Del("Upgrade")
+		out.Header.Del("Connection")
+	}
+}
+
+func stripCookies(h http.Header) {
+	lines := h["Cookie"]
+	if len(lines) == 0 {
+		return
+	}
+	var kept []string
+	for _, line := range lines {
+		for part := range strings.SplitSeq(line, ";") {
+			part = strings.TrimSpace(part)
+			name, _, _ := strings.Cut(part, "=")
+			if name = strings.TrimSpace(name); part != "" && name != cookieSecure && name != cookieInsecure {
+				kept = append(kept, part)
+			}
+		}
+	}
+	h.Del("Cookie")
+	if len(kept) > 0 {
+		h.Set("Cookie", strings.Join(kept, "; "))
+	}
+}
+
+func (p *Proxy) modifyResponse(resp *http.Response) error {
+	resp.Header.Set("X-Robots-Tag", "noindex, nofollow")
+	// Without this, one tunnel could set cookies that browsers would send to
+	// every other tunnel. Removing Domain keeps the cookie on its own host.
+	cookies := resp.Header["Set-Cookie"]
+	for i, c := range cookies {
+		cookies[i] = p.confineCookie(c)
+	}
+	return nil
+}
+
+func (p *Proxy) confineCookie(c string) string {
+	parts := strings.Split(c, ";")
+	kept := parts[:1]
+	for _, a := range parts[1:] {
+		k, v, _ := strings.Cut(a, "=")
+		if strings.EqualFold(strings.TrimSpace(k), "domain") {
+			d := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(v), "."))
+			if d == p.BaseDomain || strings.HasSuffix(p.BaseDomain, "."+d) {
+				continue
+			}
+		}
+		kept = append(kept, a)
+	}
+	return strings.Join(kept, ";")
+}
+
+func hasBody(r *http.Request) bool { return r.Body != nil && r.Body != http.NoBody }
+
+// RoundTrip carries one request over the tunnel.
+func (p *Proxy) RoundTrip(req *http.Request) (*http.Response, error) {
+	ctx := req.Context()
+	ex := ctx.Value(ctxKey{}).(*exchange)
+	length := req.ContentLength
+	if !hasBody(req) {
+		length = 0
+	} else if length == 0 {
+		length = -1
+	}
+	st, err := ex.tunnel.Session.Open(&protocol.RequestHead{
+		Method: req.Method, Path: req.URL.RequestURI(), Host: req.Host,
+		ContentLength: length, Header: req.Header,
+	})
+	if err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { st.Reset(protocol.ResetCancel) })
+	abandon := func() { stop(); st.Close() }
+
+	upgrade := req.Header.Get("Upgrade") != ""
+	sent := make(chan struct{})
+	switch {
+	case hasBody(req):
+		go func() {
+			defer close(sent)
+			defer req.Body.Close()
+			if _, err := io.Copy(struct{ io.Writer }{st}, req.Body); err != nil {
+				st.Reset(protocol.ResetCancel)
+				return
+			}
+			_ = st.CloseWrite()
+		}()
+	case upgrade:
+		close(sent) // the sending side stays open for the upgraded protocol
+	default:
+		_ = st.CloseWrite()
+		close(sent)
+	}
+
+	head, err := p.waitResponse(ctx, st, sent)
+	if err != nil {
+		abandon()
+		return nil, err
+	}
+	resp := &http.Response{
+		StatusCode: head.Status, Status: http.StatusText(head.Status),
+		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+		Header: head.Header, ContentLength: head.ContentLength, Request: req,
+	}
+	body := &responseBody{st: st, stop: stop, resp: resp}
+	if head.Status == http.StatusSwitchingProtocols {
+		if !upgrade {
+			abandon()
+			return nil, errors.New("application switched protocols without being asked")
+		}
+		resp.Body = &upgradedBody{body}
+		return resp, nil
+	}
+	if upgrade && !hasBody(req) {
+		_ = st.CloseWrite()
+	}
+	resp.Body = body
+	return resp, nil
+}
+
+// waitResponse applies the timeout only once the request has been sent, so a
+// slow upload is not mistaken for a slow application.
+func (p *Proxy) waitResponse(ctx context.Context, st *protocol.Stream, sent <-chan struct{}) (*protocol.ResponseHead, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	go func() {
+		select {
+		case <-sent:
+		case <-ctx.Done():
+			return
+		}
+		t := time.NewTimer(p.ResponseTimeout)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			cancel(errResponseTimeout)
+		case <-ctx.Done():
+		}
+	}()
+	return st.WaitResponse(ctx)
+}
+
+type responseBody struct {
+	st   *protocol.Stream
+	stop func() bool
+	resp *http.Response
+}
+
+func (b *responseBody) Read(p []byte) (int, error) {
+	n, err := b.st.Read(p)
+	if err == io.EOF {
+		b.resp.Trailer = b.st.Trailer()
+	}
+	return n, err
+}
+
+func (b *responseBody) Close() error {
+	b.stop()
+	return b.st.Close()
+}
+
+// upgradedBody is the two-way byte stream that follows a 101 response.
+type upgradedBody struct{ *responseBody }
+
+func (b *upgradedBody) Write(p []byte) (int, error) { return b.st.Write(p) }
+func (b *upgradedBody) CloseWrite() error           { return b.st.CloseWrite() }
+
+func (p *Proxy) handleError(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() != nil {
+		return // the visitor left
+	}
+	p.Log.Info("request failed", "tunnel", r.Context().Value(ctxKey{}).(*exchange).tunnel.Name, "error", err)
+	switch {
+	case errors.Is(err, errResponseTimeout):
+		fail(w, http.StatusGatewayTimeout, "The local application did not respond in time.")
+	case errors.Is(err, protocol.ErrTooManyStreams):
+		w.Header().Set("Retry-After", "1")
+		fail(w, http.StatusServiceUnavailable, "This tunnel is handling too many requests at once.")
+	case errors.Is(err, protocol.ErrHeadTooLarge):
+		fail(w, http.StatusRequestHeaderFieldsTooLarge, "The request headers are too large.")
+	default:
+		fail(w, http.StatusBadGateway, "The tunnel closed before the application responded.")
+	}
+}
+
+func fail(w http.ResponseWriter, code int, msg string) {
+	h := w.Header()
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Devtunnel-Error", http.StatusText(code))
+	w.WriteHeader(code)
+	_, _ = io.WriteString(w, "DevTunnel: "+msg+"\n")
+}
