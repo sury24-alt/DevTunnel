@@ -101,7 +101,8 @@ func New(cfg Config) (*Server, error) {
 	p := &proxy.Proxy{Registry: s.reg, Signer: cfg.Signer, BaseDomain: s.domain, ResponseTimeout: cfg.ResponseTimeout, Log: cfg.Log}
 	if cfg.Control != nil {
 		s.link = controlplane.NewLink(cfg.Control, s.reg, cfg.Log)
-		p.Workspaces, p.Traffic = s.link.Workspaces, s.link.Traffic
+		p.Workspaces, p.Traffic, p.Inspector = s.link.Workspaces, s.link.Traffic, s.link.Inspector
+		p.Recordings = cfg.Control.Forward(s.clientIP)
 	}
 	s.public = p.Handler(s.client)
 
@@ -110,7 +111,7 @@ func New(cfg Config) (*Server, error) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "tunnels": s.reg.Len()})
 	})
 	if s.link != nil {
-		forward := cfg.Control.Forward(func(r *http.Request) string { a, _ := s.client(r); return a.String() })
+		forward := cfg.Control.Forward(s.clientIP)
 		h := func(w http.ResponseWriter, r *http.Request) {
 			if !s.throttled(w, r) {
 				r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
@@ -168,6 +169,11 @@ func (s *Server) client(r *http.Request) (netip.Addr, bool) {
 		addr = a.Unmap()
 	}
 	return addr, https
+}
+
+func (s *Server) clientIP(r *http.Request) string {
+	a, _ := s.client(r)
+	return a.String()
 }
 
 func (s *Server) trusted(a netip.Addr) bool {

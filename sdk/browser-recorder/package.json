@@ -1,0 +1,17 @@
+{
+  "name": "devtunnel-browser-recorder",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc && esbuild src/index.ts --bundle --minify --target=es2022 --format=iife --legal-comments=inline --outfile=../../gateway/recorder/recorder.js"
+  },
+  "dependencies": {
+    "@rrweb/record": "^2.4.2",
+    "dom-accessibility-api": "^0.7.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2"
+  }
+}
