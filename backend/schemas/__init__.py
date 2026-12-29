@@ -75,6 +75,7 @@ class WorkspacePatch(In):
     name: Label | None = None
     public: bool | None = None
     allow_public_tunnels: bool | None = None
+    inspect_requests: bool | None = None
 
 
 class WorkspaceOut(Out):
@@ -83,6 +84,7 @@ class WorkspaceOut(Out):
     slug: str
     public: bool
     allow_public_tunnels: bool
+    inspect_requests: bool
     created_at: datetime
     role: Role
     url: str
@@ -282,3 +284,5 @@ class SyncOut(BaseModel):
     routes_version: str
     # None when the gateway already has this version.
     workspaces: list[GatewayWorkspace] | None
+    # Workspaces whose requests the gateway should capture.
+    inspect: list[uuid.UUID]

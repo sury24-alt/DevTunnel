@@ -15,6 +15,11 @@ ignore = ["RUF012"]
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
+exclude = ["container/", "tests/"]
+
+[[tool.mypy.overrides]]
+module = ["boto3.*", "botocore.*", "celery.*", "kombu.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

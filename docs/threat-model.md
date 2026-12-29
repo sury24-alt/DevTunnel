@@ -26,14 +26,27 @@ are in `backend/tests`.
 | Page behind a tunnel makes changes in the dashboard (CSRF) | `Origin` must be the dashboard's own | Checked by hand |
 | Stolen dashboard token | Tokens stay in HttpOnly cookies, out of reach of scripts | Checked by hand |
 | Forged sign-in token | Supabase keys only; issuer, audience and expiry checked | `test_verify` |
+| Someone is recorded without knowing | Recording starts only when the visitor presses Start | `test_a_recorded_bug_becomes_a_test` |
+| Secrets end up in recordings or inspected requests | Removed in the browser and gateway, before storage; what cannot be checked is not kept | `TestSecretsAreRemoved`, `TestWhatCannotBeCheckedIsNotKept` (gateway/inspect), `test_a_recorded_bug_becomes_a_test` |
+| Recording token used for something else | Separate audience, one recording, one hour | `test_record_token_is_only_for_recording` |
+| Uploads fill the storage | Limits on size, time and number of recordings | `test_recording_limits` |
+| Recorded page puts code into a test | Code is generated from checked steps, every value escaped | `test_text_cannot_become_code` |
+| Test is pointed at another site | Steps hold only paths; the address comes from the workspace | `test_steps_cannot_leave_the_application` |
+| Test runs without review | Runs need approval; any change cancels it | `test_a_test_runs_only_after_approval` |
+| Page under test attacks the worker or its network (SSRF) | Container without network, privileges or writable disk; private addresses refused | `test_isolation`, `test_public_addresses`, `test_where_a_test_may_connect` |
+| Endless test blocks the worker | Time limit; container is removed | `test_endless_test_is_stopped` |
 | Someone poses as the gateway | Separate gateway token on `/internal` | `test_sync_needs_the_gateway_token` |
 
 ## Not covered yet
 
+- **Redaction works by name.** A secret in an ordinary field, in page text, or in
+  an address path is stored. Use test accounts and test data when recording.
+- **The team can read the values in test steps**, passwords included.
+- **The worker controls Docker**, which amounts to root on its machine. Run it
+  on a machine of its own when strangers can create workspaces.
 - **Supabase was tested only against a stand-in**, not a real project.
 - **A public workspace exposes private tunnels** that are routed there. Only
   admins can turn this on, after a warning.
-
 - **JavaScript can still set domain-wide cookies.** Before opening the service
   to strangers, put the tunnel domain on the
   [Public Suffix List](https://publicsuffix.org/), and keep the dashboard on a
@@ -45,6 +58,7 @@ are in `backend/tests`.
 - **The gateway operator can read traffic**, because TLS ends at the gateway.
 - **Public phishing pages.** There is no abuse reporting or scanning. Give API
   keys only to people you trust.
-- **No bandwidth quota.** Neither the logs nor the traffic counts contain paths,
-  query strings or tokens.
+- **No bandwidth quota.**
+- Logs and traffic counts contain no paths, query strings or tokens. Recordings
+  and inspected requests do contain paths and redacted query strings.
 - No independent security review has been done.

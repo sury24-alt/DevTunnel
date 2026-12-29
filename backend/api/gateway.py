@@ -11,9 +11,11 @@ from backend import cache
 from backend.api.deps import Db, from_gateway
 from backend.models import ServiceRoute, Tunnel, Workspace
 from backend.schemas import GatewayRoute, GatewayWorkspace, SyncIn, SyncOut
-from backend.services import metrics
+from backend.schemas.debugging import CapturedRequests
+from backend.services import metrics, requests
 from backend.services.access import active_keys
 from backend.services.tunnels import forget_unused
+from workers.app import app as queue
 
 router = APIRouter(prefix="/internal/v1", dependencies=[Depends(from_gateway)], include_in_schema=False)
 
@@ -62,6 +64,15 @@ def sync(body: SyncIn, db: Db) -> SyncOut:
     if cache.once_per("housekeeping", 3600):
         forget_unused(db)
         metrics.forget_old(db)
+        # Late cleanups are pointless: another follows within the hour.
+        queue.send_task("cleanup", expires=3600)
+    inspect = list(
+        db.scalars(
+            select(Workspace.id).where(
+                Workspace.inspect_requests, Workspace.id.in_({t.workspace_id for t in body.tunnels})
+            )
+        )
+    )
     db.commit()
     cache.set_live(body.gateway_id, live)
 
@@ -69,7 +80,13 @@ def sync(body: SyncIn, db: Db) -> SyncOut:
     # gateway fetch once too often, never once too few.
     version = cache.routes_version()
     workspaces = None if version == body.routes_version else _routing(db)
-    return SyncOut(close=close, routes_version=version, workspaces=workspaces)
+    return SyncOut(close=close, routes_version=version, workspaces=workspaces, inspect=inspect)
+
+
+@router.post("/requests", status_code=204)
+def captured(body: CapturedRequests, db: Db) -> None:
+    requests.store(db, body.requests)
+    db.commit()
 
 
 def _routing(db: Session) -> list[GatewayWorkspace]:

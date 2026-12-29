@@ -28,7 +28,7 @@ async function forward(req: NextRequest, { params }: { params: Promise<{ path: s
   const headers = new Headers({ "Cache-Control": "no-store" });
   const type = r.headers.get("content-type");
   if (type) headers.set("Content-Type", type);
-  return new Response(r.status === 204 ? null : await r.text(), { status: r.status, headers });
+  return new Response(r.status === 204 ? null : await r.arrayBuffer(), { status: r.status, headers });
 }
 
 export { forward as GET, forward as POST, forward as PATCH, forward as DELETE };

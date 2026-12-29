@@ -21,6 +21,7 @@ const (
 	// A link to a workspace never opens a tunnel of the same name, nor the
 	// reverse.
 	audienceWorkspace = "devtunnel-visit-workspace"
+	audienceRecord    = "devtunnel-record"
 
 	// ConnectTTL is short because the token is only used once, immediately,
 	// to open a connection. Agents fetch a new one for every reconnect.
@@ -46,6 +47,13 @@ type ConnectClaims struct {
 type VisitClaims struct {
 	jwt.RegisteredClaims
 	Tunnel string `json:"tunnel"`
+}
+
+// RecordClaims let a visitor record a bug at one address. Only the control
+// plane issues these.
+type RecordClaims struct {
+	VisitClaims
+	RecordingID string `json:"rid"`
 }
 
 type Signer struct{ secret []byte }
@@ -127,6 +135,18 @@ func (s *Signer) VerifyVisit(token, owner, tunnel string) (*VisitClaims, error) 
 // the control plane issues these.
 func (s *Signer) VerifyWorkspaceVisit(token, workspaceID, slug string) (*VisitClaims, error) {
 	return s.verifyVisit(token, audienceWorkspace, workspaceID, slug)
+}
+
+// VerifyRecord checks a recording link for a tunnel or a workspace's address.
+func (s *Signer) VerifyRecord(token, owner, name string) (*RecordClaims, error) {
+	c := &RecordClaims{}
+	if err := s.parse(token, audienceRecord, c); err != nil {
+		return nil, err
+	}
+	if c.Subject != owner || c.Tunnel != name || c.RecordingID == "" {
+		return nil, ErrBadToken
+	}
+	return c, nil
 }
 
 func (s *Signer) verifyVisit(token, audience, owner, tunnel string) (*VisitClaims, error) {

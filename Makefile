@@ -1,9 +1,14 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/sury24-alt/devtunnel/agent/cmd.Version=$(VERSION)
 
-.PHONY: dev build test test-backend fuzz bench
+.PHONY: dev recorder build test test-backend fuzz bench
 dev:
 	python3 scripts/dev.py
+
+# After changing sdk/browser-recorder. The result is committed, so that building
+# the gateway needs only Go.
+recorder:
+	cd sdk/browser-recorder && npm ci && npm run build
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o bin/devtunnel ./agent

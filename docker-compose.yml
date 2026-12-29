@@ -1,4 +1,4 @@
-# PostgreSQL and Redis for development. scripts/dev.py starts these and runs
+# PostgreSQL, Redis and file storage for development. scripts/dev.py starts these and runs
 # the backend, gateway and dashboard next to them.
 name: devtunnel
 
@@ -26,5 +26,21 @@ services:
       interval: 2s
       retries: 30
 
+  # Recordings and test results. Any S3-compatible server works; MinIO, the
+  # usual choice, stopped publishing its open-source version.
+  storage:
+    image: chrislusf/seaweedfs:4.59
+    command: ["mini", "-dir=/data", "-bucket=devtunnel", "-admin.ui=false", "-webdav=false"]
+    environment:
+      AWS_ACCESS_KEY_ID: devtunnel
+      AWS_SECRET_ACCESS_KEY: devtunnel-local
+    ports: ["127.0.0.1:${DEVTUNNEL_S3_PORT:-8333}:8333"]
+    volumes: ["storage:/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8333/healthz"]
+      interval: 2s
+      retries: 30
+
 volumes:
   postgres:
+  storage:
