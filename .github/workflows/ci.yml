@@ -30,6 +30,9 @@ jobs:
         with: { go-version-file: go.mod }
       - run: go vet ./...
       - run: go test ${{ matrix.os == 'ubuntu-latest' && '-race' || '' }} ./...
+      - name: Temporary, repeat the test that failed on Windows
+        if: matrix.os == 'windows-latest'
+        run: go test -count=40 -run TestConcurrentRequestsAreNotMixedUp ./tests/integration
       - name: Fuzz the protocol decoder
         if: matrix.os == 'ubuntu-latest'
         run: make fuzz
