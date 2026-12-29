@@ -26,6 +26,12 @@ const ACTIONS: Record<string, string> = {
   "api_key.create": "Created an API key",
   "api_key.revoke": "Revoked an API key",
   "access_link.create": "Created an access link",
+  "recording.create": "Created a recording link",
+  "recording.delete": "Deleted a recording",
+  "test.create": "Generated a test",
+  "test.approve": "Approved a test",
+  "test.run": "Ran a test",
+  "test.delete": "Deleted a test",
 };
 
 export default function Page() {

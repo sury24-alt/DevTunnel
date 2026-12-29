@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, Cable, ChevronsUpDown, KeyRound, LogOut, Plus, ScrollText, Settings, Split, Users } from "lucide-react";
+import { Activity, ArrowLeftRight, Cable, ChevronsUpDown, Clapperboard, FlaskConical, KeyRound, LogOut, Plus, ScrollText, Settings, Split, Users } from "lucide-react";
 import Link from "next/link";
 import { useParams, usePathname } from "next/navigation";
 import { DropdownMenu } from "radix-ui";
@@ -20,6 +20,9 @@ const PAGES: { path: string; label: string; icon: typeof Activity; needs?: Role 
   { path: "", label: "Overview", icon: Activity },
   { path: "/tunnels", label: "Tunnels", icon: Cable },
   { path: "/routing", label: "Routing", icon: Split },
+  { path: "/recordings", label: "Bug recordings", icon: Clapperboard },
+  { path: "/tests", label: "Tests", icon: FlaskConical, needs: "developer" },
+  { path: "/requests", label: "Requests", icon: ArrowLeftRight, needs: "developer" },
   { path: "/team", label: "Team", icon: Users },
   { path: "/keys", label: "API keys", icon: KeyRound, needs: "developer" },
   { path: "/audit", label: "Audit log", icon: ScrollText, needs: "admin" },
@@ -100,7 +103,7 @@ function Sidebar({ all, current }: { all: Workspace[]; current: Workspace }) {
       </div>
       <nav aria-label="Workspace" className="-mx-1 flex gap-1 overflow-x-auto px-1 md:mx-0 md:grid md:px-0">
         {PAGES.filter((p) => !p.needs || atLeast(current.role, p.needs)).map(({ path, label, icon: Icon }) => {
-          const active = pathname === base + path;
+          const active = pathname === base + path || (path !== "" && pathname.startsWith(`${base + path}/`));
           return (
             <Link
               key={path}

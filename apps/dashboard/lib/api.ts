@@ -17,6 +17,7 @@ export type Workspace = {
   slug: string;
   public: boolean;
   allow_public_tunnels: boolean;
+  inspect_requests: boolean;
   created_at: string;
   role: Role;
   url: string;
@@ -74,6 +75,84 @@ export type AuditEntry = {
   created_at: string;
 };
 export type AccessLink = { url: string; expires_at: string };
+
+// Types below mirror backend/schemas/debugging.py.
+
+export type Target = { by: "testid" | "role" | "label" | "placeholder" | "text" | "css"; value: string; role: string | null; nth: number | null };
+export type RecordedStep = { t: number; action: string; targets: Target[]; value: string | null };
+export type RecordedError = { t: number; kind: "error" | "rejection" | "console"; message: string; stack: string };
+export type Recording = {
+  id: string;
+  title: string;
+  host: string;
+  note: string;
+  status: "waiting" | "recording" | "complete";
+  app_version: string | null;
+  keep_inputs: boolean;
+  created_by: string | null;
+  created_at: string;
+  started_at: string | null;
+  ended_at: string | null;
+  steps: number;
+  errors: number;
+};
+export type RecordingCreated = Recording & { url: string; expires_at: string };
+export type RecordingDetail = Recording & {
+  start_url: string | null;
+  user_agent: string | null;
+  width: number | null;
+  height: number | null;
+  clock_offset_ms: number;
+  chunks: number[];
+  recorded_steps: RecordedStep[];
+  recorded_errors: RecordedError[];
+};
+export type RequestSummary = {
+  id: number;
+  host: string;
+  at: string;
+  method: string;
+  path: string;
+  status: number;
+  duration_ms: number;
+  recording_id: string | null;
+};
+export type HttpMessage = {
+  headers: [string, string][];
+  body: { type: string; size: number; text: string; omitted: string } | null;
+};
+export type RequestDetail = RequestSummary & { request: HttpMessage; response: HttpMessage };
+export type TestAction = "goto" | "click" | "fill" | "select" | "check" | "uncheck" | "press" | "expect_text" | "expect_gone" | "expect_url";
+export type TestStep = { action: TestAction; targets: Target[]; target: number; value: string | null };
+export type Run = {
+  id: string;
+  status: "queued" | "running" | "passed" | "failed" | "error";
+  started_by: string | null;
+  failed_step: number | null;
+  message: string;
+  duration_ms: number | null;
+  artifacts: string[];
+  created_at: string;
+  finished_at: string | null;
+};
+export type Test = {
+  id: string;
+  name: string;
+  host: string;
+  recording_id: string | null;
+  created_by: string | null;
+  created_at: string;
+  approved_at: string | null;
+  approved_by: string | null;
+  last_run: Run | null;
+};
+export type TestDetail = Test & {
+  steps: TestStep[];
+  notes: string[];
+  problems: { step: number | null; message: string }[];
+  code: string;
+  runs: Run[];
+};
 
 export class ApiError extends Error {
   constructor(
