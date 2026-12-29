@@ -7,6 +7,7 @@ import (
 
 	"github.com/sury24-alt/devtunnel/gateway/connections"
 	"github.com/sury24-alt/devtunnel/gateway/inspect"
+	"github.com/sury24-alt/devtunnel/gateway/lab"
 	"github.com/sury24-alt/devtunnel/gateway/protocol"
 	"github.com/sury24-alt/devtunnel/gateway/routing"
 )
@@ -17,8 +18,8 @@ const (
 )
 
 // Link keeps the gateway and the control plane in step. Each sync reports the
-// live tunnels and their traffic, and brings back the connections to end and
-// any new routes.
+// live tunnels and their traffic, and brings back the connections to end, the
+// faults to simulate and any new routes.
 //
 // While the control plane is down, new tunnels are refused, because it issues
 // their tokens. Existing tunnels and routes keep working, but revocations
@@ -27,6 +28,7 @@ type Link struct {
 	Workspaces *routing.Workspaces
 	Traffic    *connections.Traffic
 	Inspector  *inspect.Inspector
+	Lab        *lab.Lab
 
 	client  *Client
 	reg     *connections.Registry
@@ -38,6 +40,7 @@ type Link struct {
 func NewLink(c *Client, reg *connections.Registry, log *slog.Logger) *Link {
 	return &Link{
 		Workspaces: &routing.Workspaces{}, Traffic: &connections.Traffic{}, Inspector: &inspect.Inspector{},
+		Lab:    &lab.Lab{},
 		client: c, reg: reg, log: log, kick: make(chan struct{}, 1),
 	}
 }
@@ -91,7 +94,7 @@ func (l *Link) Finish() {
 }
 
 func (l *Link) sync(ctx context.Context, tunnels []*connections.Tunnel) error {
-	in := &syncRequest{Tunnels: []liveTunnel{}, Traffic: l.Traffic.Take(), RoutesVersion: l.version}
+	in := &syncRequest{Tunnels: []liveTunnel{}, Traffic: l.Traffic.Take(), RoutesVersion: l.version, FaultHits: l.Lab.Hits()}
 	for _, t := range tunnels {
 		in.Tunnels = append(in.Tunnels, liveTunnel{
 			ConnectionID: t.ID, TunnelID: t.TunnelID, WorkspaceID: t.User, KeyID: t.KeyID, Public: t.Public,
@@ -101,6 +104,7 @@ func (l *Link) sync(ctx context.Context, tunnels []*connections.Tunnel) error {
 	out, err := l.client.sync(ctx, in)
 	if err != nil {
 		l.Traffic.Return(in.Traffic)
+		l.Lab.Expire()
 		return err
 	}
 	if out.Workspaces != nil {
@@ -108,6 +112,9 @@ func (l *Link) sync(ctx context.Context, tunnels []*connections.Tunnel) error {
 	}
 	l.version = out.RoutesVersion
 	l.Inspector.SetEnabled(out.Inspect)
+	if err := l.Lab.Set(out.Faults); err != nil {
+		l.log.Error("cannot start a fault", "error", err)
+	}
 	if entries := l.Inspector.Take(); len(entries) > 0 {
 		// A failure must not hold up the next sync, so these are not kept.
 		if err := l.client.report(ctx, entries); err != nil {

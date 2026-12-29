@@ -136,6 +136,8 @@ class CapturedRequest(BaseModel):
     workspace_id: uuid.UUID
     tunnel_id: uuid.UUID
     recording_id: uuid.UUID | None = None
+    replay_id: uuid.UUID | None = None
+    fault: Annotated[str, StringConstraints(max_length=16)] | None = None
     host: Annotated[str, StringConstraints(max_length=50)]
     at: AwareDatetime
     method: str
@@ -159,6 +161,7 @@ class RequestOut(Out):
     status: int
     duration_ms: float
     recording_id: uuid.UUID | None
+    fault: str | None
 
 
 class RequestDetail(RequestOut):

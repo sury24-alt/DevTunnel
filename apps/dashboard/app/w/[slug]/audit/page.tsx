@@ -32,6 +32,9 @@ const ACTIONS: Record<string, string> = {
   "test.approve": "Approved a test",
   "test.run": "Ran a test",
   "test.delete": "Deleted a test",
+  "fault.start": "Started simulating a failure",
+  "fault.stop": "Stopped simulating a failure",
+  "request.replay": "Sent a request again",
 };
 
 export default function Page() {
