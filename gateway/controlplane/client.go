@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sury24-alt/devtunnel/gateway/connections"
+	"github.com/sury24-alt/devtunnel/gateway/lab"
 	"github.com/sury24-alt/devtunnel/gateway/routing"
 )
 
@@ -80,6 +81,7 @@ type syncRequest struct {
 	Tunnels       []liveTunnel          `json:"tunnels"`
 	Traffic       []*connections.Counts `json:"traffic"`
 	RoutesVersion string                `json:"routes_version"`
+	FaultHits     map[string]int64      `json:"fault_hits"` // since each fault started here
 }
 
 type syncResponse struct {
@@ -87,6 +89,7 @@ type syncResponse struct {
 	RoutesVersion string               `json:"routes_version"`
 	Workspaces    *[]routing.Workspace `json:"workspaces"`
 	Inspect       []string             `json:"inspect"` // workspaces with request inspection
+	Faults        []lab.Fault          `json:"faults"`
 }
 
 func (c *Client) sync(ctx context.Context, in *syncRequest) (*syncResponse, error) {
