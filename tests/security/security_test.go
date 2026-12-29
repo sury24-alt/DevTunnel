@@ -21,6 +21,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/sury24-alt/devtunnel/agent/config"
+	"github.com/sury24-alt/devtunnel/gateway/metrics"
 	"github.com/sury24-alt/devtunnel/gateway/protocol"
 	"github.com/sury24-alt/devtunnel/gateway/routing"
 	sec "github.com/sury24-alt/devtunnel/gateway/security"
@@ -380,5 +381,121 @@ func TestOldTLSIsRefused(t *testing.T) {
 	tc.MinVersion, tc.MaxVersion = 0x0301, 0x0302
 	if _, err := c.Get(g.Base + "/healthz"); err == nil {
 		t.Error("TLS 1.1 accepted")
+	}
+}
+
+// hostileAgent connects without the CLI and answers every request with head.
+func hostileAgent(t *testing.T, g *harness.Gateway, user, name string, head *protocol.ResponseHead) string {
+	t.Helper()
+	key, _ := g.NewKey(user)
+	tok, err := g.Auth(key, "").TunnelToken(t.Context(), name, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, _, err := websocket.Dial(t.Context(), g.Base+"/agent/v1/connect", &websocket.DialOptions{
+		HTTPClient: g.HTTP(""), Subprotocols: []string{protocol.Subprotocol}, HTTPHeader: http.Header{"Authorization": {"Bearer " + tok.Token}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var welcome protocol.Welcome
+	if err := protocol.SendControl(t.Context(), ws, protocol.FrameHello, protocol.Hello{InstanceID: "i", Public: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := protocol.ReadControl(t.Context(), ws, protocol.FrameWelcome, &welcome); err != nil {
+		t.Fatal(err)
+	}
+	s := protocol.NewSession(ws, protocol.Config{Handler: func(st *protocol.Stream, _ *protocol.RequestHead) {
+		_ = st.SendResponse(head)
+		_ = st.CloseWrite()
+		_, _ = io.Copy(io.Discard, st)
+	}})
+	go s.Run(context.Background())
+	t.Cleanup(func() { s.Close(websocket.StatusNormalClosure, "") })
+	return welcome.PublicURL
+}
+
+func TestHeaderSpellingDoesNotBypassRules(t *testing.T) {
+	g := harness.Start(t, nil)
+	u := hostileAgent(t, g, "mallory", "mallory-app", &protocol.ResponseHead{Status: 200, Header: http.Header{
+		"set-cookie": {"a=1; Domain=devtunnel.test"}, "SET-COOKIE": {"b=1; Domain=.devtunnel.test"}, "x-robots-tag": {"all"}}})
+	r := do(t, g.HTTP(""), "GET", u, nil)
+	if len(r.Header["Set-Cookie"]) != 2 {
+		t.Fatalf("cookies: %q", r.Header["Set-Cookie"])
+	}
+	for _, c := range r.Header["Set-Cookie"] {
+		if strings.Contains(strings.ToLower(c), "domain") {
+			t.Errorf("shared cookie passed: %s", c)
+		}
+	}
+	if v := r.Header.Values("X-Robots-Tag"); len(v) != 1 || v[0] != "noindex, nofollow" {
+		t.Errorf("X-Robots-Tag: %q", v)
+	}
+}
+
+func TestOtherTunnelsCannotUseAVisitorsAccess(t *testing.T) {
+	g := harness.Start(t, nil)
+	victim := private(t, g, "alice", "alice-app")
+	private(t, g, "alice", "alice-web")
+	private(t, g, "mallory", "mallory-app")
+	l, err := victim.Auth.AccessLink(t.Context(), victim.Name, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, port, _ := strings.Cut(strings.TrimPrefix(g.Base, "https://"), ":")
+	site := func(name string) string { return "https://" + name + "." + harness.Domain + ":" + port }
+	c := g.HTTP("")
+	for _, x := range []struct {
+		name, method string
+		header       map[string]string
+		want         int
+	}{
+		{"own page", "POST", map[string]string{"Origin": site("alice-app"), "Sec-Fetch-Site": "same-origin"}, 200},
+		{"own page without referrer", "POST", map[string]string{"Origin": "null", "Sec-Fetch-Site": "same-origin"}, 200},
+		{"API client", "POST", nil, 200},
+		{"same owner's tunnel", "POST", map[string]string{"Origin": site("alice-web"), "Sec-Fetch-Site": "same-site"}, 200},
+		{"stranger's tunnel", "POST", map[string]string{"Origin": site("mallory-app"), "Sec-Fetch-Site": "same-site"}, 403},
+		{"stranger without referrer", "POST", map[string]string{"Origin": "null", "Sec-Fetch-Site": "same-site"}, 403},
+		{"tunnel that is gone", "DELETE", map[string]string{"Origin": site("gone")}, 403},
+		{"link on a stranger's page", "GET", map[string]string{"Sec-Fetch-Site": "same-site"}, 200},
+	} {
+		h := map[string]string{"Cookie": cookie + "=" + l.Token}
+		for k, v := range x.header {
+			h[k] = v
+		}
+		if r := do(t, c, x.method, victim.URL, h); r.StatusCode != x.want {
+			t.Errorf("%s: %d, want %d", x.name, r.StatusCode, x.want)
+		}
+	}
+	// The one that matters most: a WebSocket's answers would be readable.
+	_, resp, err := websocket.Dial(t.Context(), victim.URL, &websocket.DialOptions{HTTPClient: c,
+		HTTPHeader: http.Header{"Cookie": {cookie + "=" + l.Token}, "Origin": {site("mallory-app")}}})
+	if err == nil || resp == nil || resp.StatusCode != 403 {
+		t.Errorf("WebSocket from a stranger's tunnel: %v", err)
+	}
+}
+
+func TestMetricsNameNobody(t *testing.T) {
+	m := metrics.New()
+	g := harness.Start(t, func(c *server.Config) { c.Metrics = m })
+	a := private(t, g, "alice", "secret-project")
+	do(t, g.HTTP(""), "GET", a.URL+"/private/path", nil)
+	l, _ := a.Auth.AccessLink(t.Context(), a.Name, time.Hour)
+	do(t, g.HTTP(""), "GET", a.URL+"/private/path", map[string]string{"X-DevTunnel-Access": l.Token})
+	w := httptest.NewRecorder()
+	m.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	for _, want := range []string{"devtunnel_gateway_tunnels 1", `devtunnel_gateway_responses_total{class="2xx"} 1`,
+		`devtunnel_gateway_refused_total{code="401"} 1`, "devtunnel_gateway_response_seconds_count 1", "devtunnel_gateway_tunnel_connections_total 1"} {
+		if !strings.Contains(w.Body.String(), want+"\n") {
+			t.Errorf("missing: %s", want)
+		}
+	}
+	for _, private := range []string{"alice", "secret-project", "/private/path", "127.0.0.1"} {
+		if strings.Contains(w.Body.String(), private) {
+			t.Errorf("metrics mention %q", private)
+		}
+	}
+	// They have a listener of their own; the public address does not serve them.
+	if r := do(t, g.HTTP(""), "GET", g.Base+"/metrics", nil); r.StatusCode != 404 {
+		t.Errorf("public /metrics: %d", r.StatusCode)
 	}
 }

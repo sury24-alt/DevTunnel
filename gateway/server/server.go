@@ -23,6 +23,7 @@ import (
 
 	"github.com/sury24-alt/devtunnel/gateway/connections"
 	"github.com/sury24-alt/devtunnel/gateway/controlplane"
+	"github.com/sury24-alt/devtunnel/gateway/metrics"
 	"github.com/sury24-alt/devtunnel/gateway/protocol"
 	"github.com/sury24-alt/devtunnel/gateway/proxy"
 	"github.com/sury24-alt/devtunnel/gateway/routing"
@@ -53,6 +54,7 @@ type Config struct {
 	Keys    *security.KeyStore
 	Names   *security.NameStore
 	Signer  *security.Signer
+	Metrics *metrics.Metrics // may be nil
 	Log     *slog.Logger
 }
 
@@ -98,9 +100,10 @@ func New(cfg Config) (*Server, error) {
 		reg:    connections.NewRegistry(cfg.MaxTunnelsPerUser, cfg.MaxTunnels),
 		apiLim: security.NewIPLimiter(rate.Limit(cfg.APIRate), cfg.APIBurst),
 	}
-	p := &proxy.Proxy{Registry: s.reg, Signer: cfg.Signer, BaseDomain: s.domain, ResponseTimeout: cfg.ResponseTimeout, Log: cfg.Log}
+	p := &proxy.Proxy{Registry: s.reg, Signer: cfg.Signer, BaseDomain: s.domain, ResponseTimeout: cfg.ResponseTimeout, Metrics: cfg.Metrics, Log: cfg.Log}
+	cfg.Metrics.Tunnels(s.reg.Len)
 	if cfg.Control != nil {
-		s.link = controlplane.NewLink(cfg.Control, s.reg, cfg.Log)
+		s.link = controlplane.NewLink(cfg.Control, s.reg, cfg.Metrics, cfg.Log)
 		p.Workspaces, p.Traffic, p.Inspector, p.Lab = s.link.Workspaces, s.link.Traffic, s.link.Inspector, s.link.Lab
 		p.Recordings = cfg.Control.Forward(s.clientIP)
 	}
@@ -361,6 +364,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 	log := s.cfg.Log.With("tunnel", t.Name, "user", t.User, "key_id", t.KeyID)
 	log.Info("tunnel connected", "public", t.Public, "agent_version", hello.Version)
 	t.SetReady()
+	s.cfg.Metrics.TunnelConnected()
 	if s.link != nil {
 		s.link.Kick()
 	}

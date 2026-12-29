@@ -22,6 +22,7 @@ from urllib.parse import SplitResult, urlsplit
 
 from pydantic import ValidationError
 
+from backend.config import get_settings
 from backend.schemas.debugging import JobResult
 
 CONTAINER = Path(__file__).parent / "container"
@@ -88,6 +89,8 @@ async def _docker(*args: str, timeout: float) -> tuple[int, str]:
 
 async def image() -> str:
     """Builds the image on first use, and again when its files change."""
+    if ready := get_settings().runner_image:
+        return ready
     digest = hashlib.sha256()
     for f in sorted(CONTAINER.iterdir()):
         if f.is_file():
