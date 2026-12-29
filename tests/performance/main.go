@@ -29,7 +29,7 @@ var (
 	tunnels = flag.Int("tunnels", 50, "connected agents")
 	conc    = flag.Int("concurrency", 100, "concurrent requests")
 	rps     = flag.Int("rate", 500, "requests per second in the latency test")
-	dur     = flag.Duration("duration", 12*time.Second, "length of each measurement")
+	dur     = flag.Duration("duration", 10*time.Second, "length of each measurement")
 	size    = flag.Int("size", 1024, "response bytes")
 	bin     = flag.String("bin", "bin", "directory with the binaries")
 )
@@ -140,13 +140,17 @@ func main() {
 	gwBin, cli := filepath.Join(*bin, "devtunnel-gateway"), filepath.Join(*bin, "devtunnel")
 	startGateway := func() *exec.Cmd {
 		c := exec.Command(gwBin, "serve", "--data-dir", dir, "--listen", addr, "--public-url", base, "--dev-tls",
-			"--max-tunnels-per-user", "1000", "--tunnel-rate", "1e6", "--tunnel-burst", "1000000")
+			"--api-rate", "1000", "--api-burst", "1000", "--tunnel-rate", "1e6", "--tunnel-burst", "1000000")
 		c.Stderr = must(os.Create(filepath.Join(dir, "gateway.log")))
 		must(0, c.Start())
 		return c
 	}
-	// The agent API is rate limited per address, so agents start gradually.
-	key := strings.TrimSpace(string(must(exec.Command(gwBin, "keys", "create", "--user", "bench", "--data-dir", dir).Output())))
+	// The default quota is 10 tunnels per user, so use as many users as needed.
+	var keys []string
+	for i := 0; i < *tunnels; i += 10 {
+		out := must(exec.Command(gwBin, "keys", "create", "--user", fmt.Sprint("bench", i), "--data-dir", dir).Output())
+		keys = append(keys, strings.TrimSpace(string(out)))
+	}
 	gw := startGateway()
 	defer func() { gw.Process.Kill(); gw.Wait() }()
 
@@ -173,12 +177,11 @@ func main() {
 	for i := range *tunnels {
 		name := fmt.Sprintf("bench-%d", i)
 		c := exec.Command(cli, "expose", "--port", appPort, "--public", "--quiet", "--name", name)
-		c.Env = append(os.Environ(), "DEVTUNNEL_SERVER="+base, "DEVTUNNEL_API_KEY="+key, "DEVTUNNEL_CA_FILE="+filepath.Join(dir, "dev-ca.pem"))
+		c.Env = append(os.Environ(), "DEVTUNNEL_SERVER="+base, "DEVTUNNEL_API_KEY="+keys[i/10], "DEVTUNNEL_CA_FILE="+filepath.Join(dir, "dev-ca.pem"))
 		c.Stderr = os.Stderr
 		must(0, c.Start())
 		defer func() { c.Process.Kill(); c.Wait() }()
 		urls = append(urls, strings.Replace(base, "//", "//"+name+".", 1)+"/")
-		time.Sleep(300 * time.Millisecond)
 	}
 	reachable := func() int {
 		var n atomic.Int32
@@ -197,7 +200,12 @@ func main() {
 		wg.Wait()
 		return int(n.Load())
 	}
-	time.Sleep(time.Second)
+	for range 50 {
+		if reachable() == *tunnels {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 	fmt.Printf("Machine: %d CPU cores, %s/%s, %s. Everything ran on this machine over loopback with TLS.\n\n", runtime.NumCPU(), runtime.GOOS, runtime.GOARCH, runtime.Version())
 	fmt.Printf("Tunnels reachable at the same time: %d of %d. Response size: %d bytes.\n\n", reachable(), *tunnels, *size)
 

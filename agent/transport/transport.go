@@ -49,7 +49,7 @@ func NewHTTPClient(caFile string) (*http.Client, error) {
 			}
 			return dialer.DialContext(ctx, network, addr)
 		},
-		TLSClientConfig: tc,
+		TLSClientConfig:     tc,
 		TLSHandshakeTimeout: 10 * time.Second, IdleConnTimeout: 30 * time.Second,
 	}}, nil
 }
