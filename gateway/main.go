@@ -59,6 +59,8 @@ func serveCmd(dir *string) *cobra.Command {
 	f.IntVar(&cfg.MaxStreams, "max-concurrent-requests", 256, "requests in flight per tunnel")
 	f.Float64Var(&cfg.TunnelRate, "tunnel-rate", 100, "requests per second per tunnel")
 	f.IntVar(&cfg.TunnelBurst, "tunnel-burst", 200, "request burst per tunnel")
+	f.Float64Var(&cfg.APIRate, "api-rate", 2, "agent API requests per second per client IP")
+	f.IntVar(&cfg.APIBurst, "api-burst", 30, "agent API burst per client IP")
 	f.DurationVar(&cfg.ResponseTimeout, "response-timeout", time.Minute, "how long to wait for a local application")
 	c.RunE = func(*cobra.Command, []string) error {
 		log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
