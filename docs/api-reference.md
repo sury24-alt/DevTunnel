@@ -11,7 +11,7 @@ Send `Authorization: Bearer <access token>`. Errors have the form
 | POST | `/auth/signup`, `/auth/login`, `/auth/refresh`, `/auth/logout` | Sessions | – |
 | GET | `/me` | The signed-in person | – |
 | POST, GET | `/workspaces` | Create, list | – |
-| PATCH | `/workspaces/{id}` | Name, public address, public tunnels | admin |
+| PATCH | `/workspaces/{id}` | Name, public address, public tunnels, request inspection | admin |
 | DELETE | `/workspaces/{id}` | Delete | owner |
 | POST | `/workspaces/{id}/access-links` | Link to the shared address | viewer, up to 1 hour; developer, up to 7 days |
 | GET | `/workspaces/{id}/members` | List the team | viewer |
@@ -28,13 +28,26 @@ Send `Authorization: Bearer <access token>`. Errors have the form
 | POST | `/api-keys` | Create a key for the CLI | developer |
 | GET | `/api-keys?workspace_id=` | Your keys; admins see all | viewer |
 | DELETE | `/api-keys/{id}` | Revoke | its owner, or admin |
+| POST | `/recordings` | Create a recording link | viewer |
+| GET | `/recordings?workspace_id=`, `/recordings/{id}` | List; steps, errors and details | viewer |
+| GET | `/recordings/{id}/chunks/{seq}` | Browser events, in rrweb's format | viewer |
+| POST | `/recordings/{id}/finish` | End one whose tab was closed | its creator, or developer |
+| DELETE | `/recordings/{id}` | Delete | its creator, or admin |
+| GET | `/requests?workspace_id=`, `/requests/{id}` | Inspected requests | developer |
+| POST | `/tests/generate` | Draft a test from a recording | developer |
+| GET | `/tests?workspace_id=`, `/tests/{id}` | List; steps, code and runs | developer |
+| PATCH | `/tests/{id}` | Change steps, which cancels the approval | developer |
+| POST | `/tests/{id}/approve` | Allow the test to run | developer |
+| POST | `/tests/run` | Run an approved test | developer |
+| GET | `/tests/runs/{run}/{file}` | Screenshot or trace | developer |
+| DELETE | `/tests/{id}` | Delete | developer |
 | GET | `/metrics?workspace_id=&hours=1\|24\|168` | Traffic summary | viewer |
 | GET | `/audit-logs?workspace_id=&before=` | Audit history, newest first | admin |
 
 Only owners can manage admins and other owners.
 
-Two more groups are not for general use: `/agent/v1`, which the CLI reaches
-through the gateway, and `/internal/v1`, which only the gateway may call.
+Three more groups are not for general use: `/agent/v1`, which the CLI reaches
+through the gateway; `/recorder/v1`, which the recording script reaches the same
+way; and `/internal/v1`, which only the gateway may call.
 
-Request history, recordings, test generation, replay and fault simulation come
-in phases 3 and 4.
+Request replay and fault simulation come in phase 4.
