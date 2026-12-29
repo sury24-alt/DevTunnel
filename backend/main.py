@@ -4,12 +4,27 @@ import redis
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from kombu.exceptions import OperationalError as QueueError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from starlette.exceptions import HTTPException
 
-from backend import cache
-from backend.api import agent, auth, gateway, insights, keys, members, routes, tunnels, workspaces
+from backend import cache, storage
+from backend.api import (
+    agent,
+    auth,
+    gateway,
+    insights,
+    keys,
+    members,
+    recorder,
+    recordings,
+    requests,
+    routes,
+    tests,
+    tunnels,
+    workspaces,
+)
 from backend.api.deps import Db
 from backend.config import get_settings
 from backend.middleware import HardeningMiddleware
@@ -23,10 +38,11 @@ app = FastAPI(
     openapi_url="/openapi.json" if docs else None,
 )
 app.add_middleware(HardeningMiddleware)
-for module in (auth, workspaces, members, tunnels, routes, keys, insights):
+for module in (auth, workspaces, members, tunnels, routes, keys, insights, recordings, requests, tests):
     app.include_router(module.router, prefix="/api/v1")
 app.include_router(agent.router)
 app.include_router(gateway.router)
+app.include_router(recorder.router)
 
 
 # Every error has the form {"error": "..."}, which is what the CLI expects.
@@ -56,6 +72,8 @@ async def conflict(_: Request, e: IntegrityError) -> JSONResponse:
 
 @app.exception_handler(OperationalError)
 @app.exception_handler(redis.RedisError)
+@app.exception_handler(QueueError)
+@app.exception_handler(storage.Unavailable)
 async def unavailable(_: Request, e: Exception) -> JSONResponse:
     return _error(503, "the service is temporarily unavailable")
 

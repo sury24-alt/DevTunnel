@@ -1,5 +1,6 @@
 """Tests run against real PostgreSQL and Redis; see backend/README.md."""
 
+import contextlib
 import os
 import uuid
 from collections.abc import Iterator
@@ -18,6 +19,7 @@ os.environ.update(
     DEVTUNNEL_DASHBOARD_URL="https://dash.test",
     DEVTUNNEL_AUTH_RATE_PER_MINUTE="100000",
     DEVTUNNEL_API_RATE_PER_MINUTE="100000",
+    DEVTUNNEL_S3_BUCKET="devtunnel-test",
     # Not the development database: the tests delete everything. Parallel
     # workers get one each.
     DEVTUNNEL_DATABASE_URL=os.environ.get(
@@ -34,7 +36,7 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, make_url, text
 
-from backend import cache
+from backend import cache, storage
 from backend.db import engine
 from backend.main import app
 from backend.models import Base
@@ -52,6 +54,9 @@ def database() -> None:
     config = Config(os.path.join(os.path.dirname(__file__), "..", "alembic.ini"))
     command.upgrade(config, "head")
     command.check(config)  # the migrations and the models agree
+    s3 = storage._client()
+    with contextlib.suppress(s3.exceptions.BucketAlreadyExists, s3.exceptions.BucketAlreadyOwnedByYou):
+        s3.create_bucket(Bucket="devtunnel-test")
 
 
 @pytest.fixture(autouse=True)
@@ -75,7 +80,7 @@ class Person:
         return (r.json() if r.content else None) if status else r
 
     def get(self, path: str, status: int | None = 200, **params: Any) -> Any:
-        return self.call("GET", path, status, params=params)
+        return self.call("GET", path, status, params=params or None)
 
     def post(self, path: str, json: Any, status: int | None = 201) -> Any:
         return self.call("POST", path, status, json=json)

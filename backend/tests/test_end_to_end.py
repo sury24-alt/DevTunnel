@@ -20,8 +20,11 @@ import httpx
 import pytest
 import websockets.sync.client
 import websockets.sync.server
+from playwright.sync_api import Browser, Page, expect, sync_playwright
 
+from backend.config import get_settings
 from backend.tests.conftest import Person, World
+from backend.tests.shop import SECRET, Shop
 
 ROOT = Path(__file__).parents[2]
 pytestmark = [
@@ -293,3 +296,150 @@ def test_websocket_through_a_route(world: World, stack: SimpleNamespace):
         ) as c:
             c.send("hi")
             assert c.recv(timeout=5) == "/chat hi"
+
+
+# --- From a bug to a test that proves it is fixed
+
+
+@pytest.fixture
+def shop() -> Iterator[Shop]:
+    s = Shop()
+    yield s
+    s.server.shutdown()
+
+
+@pytest.fixture
+def browser() -> Iterator[Browser]:
+    with sync_playwright() as p:
+        # DEVTUNNEL_TEST_CHROMIUM names a browser that Playwright did not install.
+        b = p.chromium.launch(executable_path=os.environ.get("DEVTUNNEL_TEST_CHROMIUM"))
+        yield b
+        b.close()
+
+
+def record_the_bug(page: Page, url: str) -> None:
+    page.goto(url)
+    page.get_by_role("button", name="Start recording").click()
+    expect(page.get_by_role("region", name="DevTunnel is recording")).to_be_visible()
+    page.get_by_label("Email").fill("tess@example.com")
+    page.get_by_label("Password").fill(PASSWORD)
+    page.get_by_label("Password").press("Enter")
+    page.wait_for_url("**/cart?*")
+    page.get_by_label("Coupon").fill("SAVE100")
+    page.get_by_label("Delivery").press("E")  # like a person; select_option() sends synthetic events
+    page.get_by_text("Gift wrap").click()
+    page.get_by_text("Apply").click()
+    page.wait_for_timeout(300)
+    page.get_by_role("button", name="Add check").click()
+    page.locator("#total").click()
+    page.get_by_label("Expected text").fill("Total: ₹400")
+    page.get_by_role("button", name="Add check").click()
+    page.get_by_role("button", name="Stop").click()
+    page.get_by_label("Optional note").fill("The coupon does nothing")
+    page.get_by_role("button", name="Save recording").click()
+    expect(page.get_by_role("heading", name="Recording saved")).to_be_visible()
+
+
+PASSWORD = "hunter2-hunter2"
+
+
+def test_a_recorded_bug_becomes_a_test(
+    world: World,
+    stack: SimpleNamespace,
+    procs: list[subprocess.Popen],
+    shop: Shop,
+    browser: Browser,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(get_settings(), "public_url", stack.base)
+    ann = world.person("ann")
+    ws = world.workspace(ann)
+    login(stack, world, "ann", ann, ws)
+    stack.expose("ann", shop.port, "--name", "shop")
+    tunnel = ann.get("/tunnels", workspace_id=ws["id"])[0]
+    made = ann.post(
+        "/recordings", {"workspace_id": ws["id"], "tunnel_id": tunnel["id"], "title": "Coupon", "keep_inputs": True}
+    )
+    page = browser.new_page()
+    link = made["url"].replace("/?", "/login?")
+    page.goto(link)
+    assert page.url.endswith("/login"), "the tokens must not stay in the address"
+    page.get_by_role("button", name="Not now").click()
+    page.wait_for_timeout(500)
+    assert ann.get(f"/recordings/{made['id']}")["status"] == "waiting", "opening the link records nothing"
+    record_the_bug(page, link)
+
+    got = ann.get(f"/recordings/{made['id']}")
+    assert (got["status"], got["note"], got["app_version"]) == ("complete", "The coupon does nothing", "2.7")
+    actions = " ".join(s["action"] for s in got["recorded_steps"])
+    assert actions == "navigate fill fill press navigate fill select check click expect_text"
+    assert [s["value"] for s in got["recorded_steps"] if s["action"] == "fill"] == ["tess@example.com", None, "SAVE100"]
+    assert {e["kind"] for e in got["recorded_errors"]} == {"console", "rejection"}
+    events = [e for n in got["chunks"] for e in ann.get(f"/recordings/{made['id']}/chunks/{n}")]
+    assert sum(e["type"] == 2 for e in events) >= 2, "a full picture of both pages"
+
+    # The gateway tied the failing request to the recording.
+    found = lambda: ann.get(  # noqa: E731
+        f"/requests?workspace_id={ws['id']}&recording_id={made['id']}&failed=true"
+    )
+    failed = until(found, "the captured requests")
+    detail = ann.get(f"/requests/{failed[0]['id']}")
+    assert (detail["path"], detail["status"]) == ("/api/coupon?code=SAVE100", 500)
+    assert "no such column" in detail["response"]["body"]["text"]
+
+    # Nothing secret was stored anywhere, and the application saw no trace of us.
+    everything = ann.get(f"/requests?workspace_id={ws['id']}")
+    stored = json.dumps([got, events, [ann.get(f"/requests/{r['id']}") for r in everything]])
+    assert len(everything) >= 4
+    for secret in (SECRET, PASSWORD):
+        assert secret not in stored
+    assert "SAVE100" in stored
+    for _, headers in shop.seen:
+        assert "devtunnel" not in headers.get("Cookie", "")
+        assert "devtunnel_record" not in str(headers)
+
+    # A page of the same visitor is not touched once the recording is over.
+    page.goto(f"{stack.base.replace('//', '//shop.')}/login")
+    page.wait_for_timeout(500)
+    assert page.locator("devtunnel-recorder").count() == 0
+
+    test = ann.post("/tests/generate", {"recording_id": made["id"]})
+    assert [p["step"] for p in test["problems"]] == [2], "only the password is missing"
+    test["steps"][2]["value"] = "anything"
+    path = f"/tests/{test['id']}"
+    test = ann.patch(path, {"steps": test["steps"]})
+    assert test["problems"] == []
+
+    if not shutil.which("docker"):
+        pytest.skip("the rest needs Docker")
+    ann.post(path + "/approve", None, 200)
+
+    def run() -> dict[str, Any]:
+        started = ann.post("/tests/run", {"test_id": test["id"]}, 202)["id"]
+        done = lambda: (r := ann.get(path)["runs"][0])["finished_at"] and r  # noqa: E731
+        finished = until(done, "the worker", 120)
+        assert finished["id"] == started
+        return finished
+
+    worker = [
+        sys.executable,
+        "-m",
+        "celery",
+        "-A",
+        "workers.app",
+        "--quiet",
+        "worker",
+        "--pool",
+        "threads",
+        "--loglevel",
+        "warning",
+    ]
+    procs.append(subprocess.Popen(worker, cwd=ROOT, env={**os.environ, "DEVTUNNEL_PUBLIC_URL": stack.base}))
+    broken = run()
+    assert (broken["status"], broken["failed_step"]) == ("failed", len(test["steps"]) - 1), broken["message"]
+    assert "Total: ₹500" in broken["message"]
+    assert ann.get(f"/tests/runs/{broken['id']}/screenshot.png", None).content.startswith(b"\x89PNG")
+    assert ann.get(f"/tests/runs/{broken['id']}/trace.zip", None).content.startswith(b"PK")
+    shop.fixed = True
+    fixed = run()
+    assert (fixed["status"], fixed["message"]) == ("passed", "")
