@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sury24-alt/devtunnel/gateway/connections"
+	"github.com/sury24-alt/devtunnel/gateway/inspect"
 	"github.com/sury24-alt/devtunnel/gateway/protocol"
 	"github.com/sury24-alt/devtunnel/gateway/routing"
 )
@@ -25,6 +26,7 @@ const (
 type Link struct {
 	Workspaces *routing.Workspaces
 	Traffic    *connections.Traffic
+	Inspector  *inspect.Inspector
 
 	client  *Client
 	reg     *connections.Registry
@@ -35,7 +37,7 @@ type Link struct {
 
 func NewLink(c *Client, reg *connections.Registry, log *slog.Logger) *Link {
 	return &Link{
-		Workspaces: &routing.Workspaces{}, Traffic: &connections.Traffic{},
+		Workspaces: &routing.Workspaces{}, Traffic: &connections.Traffic{}, Inspector: &inspect.Inspector{},
 		client: c, reg: reg, log: log, kick: make(chan struct{}, 1),
 	}
 }
@@ -105,6 +107,13 @@ func (l *Link) sync(ctx context.Context, tunnels []*connections.Tunnel) error {
 		l.Workspaces.Replace(*out.Workspaces)
 	}
 	l.version = out.RoutesVersion
+	l.Inspector.SetEnabled(out.Inspect)
+	if entries := l.Inspector.Take(); len(entries) > 0 {
+		// A failure must not hold up the next sync, so these are not kept.
+		if err := l.client.report(ctx, entries); err != nil {
+			l.log.Warn("inspected requests were lost", "count", len(entries), "error", err)
+		}
+	}
 	if len(out.Close) > 0 {
 		end := map[string]bool{}
 		for _, id := range out.Close {

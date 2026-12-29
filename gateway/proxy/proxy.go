@@ -10,12 +10,15 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/sury24-alt/devtunnel/gateway/connections"
+	"github.com/sury24-alt/devtunnel/gateway/inspect"
 	"github.com/sury24-alt/devtunnel/gateway/protocol"
+	"github.com/sury24-alt/devtunnel/gateway/recorder"
 	"github.com/sury24-alt/devtunnel/gateway/routing"
 	"github.com/sury24-alt/devtunnel/gateway/security"
 )
@@ -34,6 +37,8 @@ type Proxy struct {
 	Registry        *connections.Registry
 	Workspaces      *routing.Workspaces  // nil without a control plane
 	Traffic         *connections.Traffic // nil without a control plane
+	Inspector       *inspect.Inspector   // nil without a control plane
+	Recordings      http.Handler         // the recorder's API; nil without a control plane
 	Signer          *security.Signer
 	BaseDomain      string
 	ResponseTimeout time.Duration
@@ -48,6 +53,9 @@ type exchange struct {
 	https  bool
 	prefix string // to remove from the path
 	start  time.Time
+	// inject is set for a page that needs the bug recorder.
+	inject  bool
+	capture *inspect.Capture
 	// uploaded is set once the request body has been read to the end.
 	uploaded atomic.Bool
 }
@@ -79,7 +87,7 @@ func (p *Proxy) Handler(client func(*http.Request) (addr netip.Addr, https bool)
 			}
 		}
 		addr, https := client(r)
-		prefix := ""
+		prefix, owner := "", ""
 		switch {
 		case t != nil:
 			if !t.Public && !p.authorize(w, r, https, func(tok string) (*security.VisitClaims, error) {
@@ -87,10 +95,15 @@ func (p *Proxy) Handler(client func(*http.Request) (addr netip.Addr, https bool)
 			}) {
 				return
 			}
+			owner = t.User
 		case ws != nil:
 			if !ws.Public && !p.authorize(w, r, https, func(tok string) (*security.VisitClaims, error) {
 				return p.Signer.VerifyWorkspaceVisit(tok, ws.ID, ws.Slug)
 			}) {
+				return
+			}
+			owner = ws.ID
+			if p.recording(w, r, https, owner, name) {
 				return
 			}
 			route := ws.Match(r.URL.EscapedPath())
@@ -111,6 +124,10 @@ func (p *Proxy) Handler(client func(*http.Request) (addr netip.Addr, https bool)
 			fail(w, http.StatusNotFound, "No tunnel is connected at this address.")
 			return
 		}
+		// For a workspace this was done before matching the route.
+		if ws == nil && p.recording(w, r, https, owner, name) {
+			return
+		}
 		if !t.Limiter.Allow() {
 			w.Header().Set("Retry-After", "1")
 			fail(w, http.StatusTooManyRequests, "This tunnel is receiving too many requests.")
@@ -122,6 +139,14 @@ func (p *Proxy) Handler(client func(*http.Request) (addr netip.Addr, https bool)
 			return
 		}
 		ex := &exchange{tunnel: t, client: addr, https: https, prefix: prefix, start: time.Now()}
+		recordingID := ""
+		if c := p.recordClaims(r, https, owner, name); c != nil {
+			ex.inject = recorder.IsPage(r)
+			if on, err := r.Cookie(cookieRecording); err == nil && on.Value == "1" {
+				recordingID = c.RecordingID
+			}
+		}
+		ex.capture = p.Inspector.Begin(r, t.User, t.TunnelID, recordingID, name)
 		if r.ProtoMajor == 1 && hasBody(r) {
 			// By default Go reads the rest of an HTTP/1 request before it
 			// sends the response, which would hold back an application that
@@ -162,7 +187,7 @@ func (p *Proxy) authorize(w http.ResponseWriter, r *http.Request, https bool, ve
 				// bar, in history or in Referer headers.
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("Referrer-Policy", "no-referrer")
-				w.Header().Set("Location", withoutAccessParam(r.URL))
+				w.Header().Set("Location", withoutParams(r.URL, AccessParam))
 				w.WriteHeader(http.StatusSeeOther)
 				return false
 			}
@@ -187,11 +212,11 @@ func cookieName(https bool) string {
 	return cookieInsecure
 }
 
-func withoutAccessParam(u *url.URL) string {
+func withoutParams(u *url.URL, names ...string) string {
 	parts := strings.Split(u.RawQuery, "&")
 	kept := parts[:0]
 	for _, s := range parts {
-		if k, _, _ := strings.Cut(s, "="); k != AccessParam && s != "" {
+		if k, _, _ := strings.Cut(s, "="); !slices.Contains(names, k) && s != "" {
 			kept = append(kept, s)
 		}
 	}
@@ -236,6 +261,21 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 		out.Header.Del("Upgrade")
 		out.Header.Del("Connection")
 	}
+	switch {
+	case ex.inject:
+		// The page must be readable here, and complete.
+		out.Header.Set("Accept-Encoding", "identity")
+		for _, k := range []string{"If-None-Match", "If-Modified-Since", "Range", "If-Range"} {
+			out.Header.Del(k)
+		}
+	case ex.capture != nil && out.Header.Get("Accept-Encoding") != "":
+		if strings.Contains(out.Header.Get("Accept-Encoding"), "gzip") {
+			out.Header.Set("Accept-Encoding", "gzip")
+		} else {
+			out.Header.Set("Accept-Encoding", "identity")
+		}
+	}
+	ex.capture.Request(out)
 }
 
 func stripCookies(h http.Header) {
@@ -248,7 +288,7 @@ func stripCookies(h http.Header) {
 		for part := range strings.SplitSeq(line, ";") {
 			part = strings.TrimSpace(part)
 			name, _, _ := strings.Cut(part, "=")
-			if name = strings.TrimSpace(name); part != "" && name != cookieSecure && name != cookieInsecure {
+			if name = strings.TrimSpace(name); part != "" && !ownCookies[name] {
 				kept = append(kept, part)
 			}
 		}
@@ -270,6 +310,10 @@ func (p *Proxy) modifyResponse(resp *http.Response) error {
 	cookies := resp.Header["Set-Cookie"]
 	for i, c := range cookies {
 		cookies[i] = p.confineCookie(c)
+	}
+	ex.capture.Response(resp)
+	if ex.inject {
+		recorder.Inject(resp)
 	}
 	return nil
 }
@@ -407,22 +451,28 @@ func (b *upgradedBody) Write(p []byte) (int, error) { return b.st.Write(p) }
 func (b *upgradedBody) CloseWrite() error           { return b.st.CloseWrite() }
 
 func (p *Proxy) handleError(w http.ResponseWriter, r *http.Request, err error) {
+	ex := r.Context().Value(ctxKey{}).(*exchange)
 	if r.Context().Err() != nil {
+		ex.capture.Failed(0)
 		return // the visitor left
 	}
-	ex := r.Context().Value(ctxKey{}).(*exchange)
+	code := http.StatusBadGateway
+	defer func() { ex.capture.Failed(code) }()
 	p.Log.Info("request failed", "tunnel", ex.tunnel.Name, "error", err)
 	p.Traffic.Record(ex.tunnel, http.StatusBadGateway, time.Since(ex.start))
 	switch {
 	case errors.Is(err, errResponseTimeout):
-		fail(w, http.StatusGatewayTimeout, "The local application did not respond in time.")
+		code = http.StatusGatewayTimeout
+		fail(w, code, "The local application did not respond in time.")
 	case errors.Is(err, protocol.ErrTooManyStreams):
 		w.Header().Set("Retry-After", "1")
-		fail(w, http.StatusServiceUnavailable, "This tunnel is handling too many requests at once.")
+		code = http.StatusServiceUnavailable
+		fail(w, code, "This tunnel is handling too many requests at once.")
 	case errors.Is(err, protocol.ErrHeadTooLarge):
-		fail(w, http.StatusRequestHeaderFieldsTooLarge, "The request headers are too large.")
+		code = http.StatusRequestHeaderFieldsTooLarge
+		fail(w, code, "The request headers are too large.")
 	default:
-		fail(w, http.StatusBadGateway, "The tunnel closed before the application responded.")
+		fail(w, code, "The tunnel closed before the application responded.")
 	}
 }
 

@@ -86,29 +86,42 @@ type syncResponse struct {
 	Close         []string             `json:"close"`
 	RoutesVersion string               `json:"routes_version"`
 	Workspaces    *[]routing.Workspace `json:"workspaces"`
+	Inspect       []string             `json:"inspect"` // workspaces with request inspection
 }
 
 func (c *Client) sync(ctx context.Context, in *syncRequest) (*syncResponse, error) {
 	in.GatewayID = c.gatewayID
+	out := &syncResponse{}
+	return out, c.post(ctx, "/internal/v1/sync", in, out)
+}
+
+// report sends inspected requests, which are redacted already.
+func (c *Client) report(ctx context.Context, entries []json.RawMessage) error {
+	return c.post(ctx, "/internal/v1/requests", map[string]any{"requests": entries}, nil)
+}
+
+func (c *Client) post(ctx context.Context, path string, in, out any) error {
 	b, err := json.Marshal(in)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base.String()+"/internal/v1/sync", bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base.String()+path, bytes.NewReader(b))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode/100 != 2 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("control plane: HTTP %d: %s", resp.StatusCode, msg)
+		return fmt.Errorf("control plane: HTTP %d: %s", resp.StatusCode, msg)
 	}
-	out := &syncResponse{}
-	return out, json.NewDecoder(resp.Body).Decode(out)
+	if out == nil {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
 }
