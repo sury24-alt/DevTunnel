@@ -15,8 +15,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"regexp"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 	}
 	bin = dir
 	for name, pkg := range map[string]string{"devtunnel": "agent", "devtunnel-gateway": "gateway"} {
-		c := exec.Command("go", "build", "-o", filepath.Join(dir, name), "github.com/sury24-alt/devtunnel/"+pkg)
+		c := exec.Command("go", "build", "-o", binary(dir, name), "github.com/sury24-alt/devtunnel/"+pkg)
 		if out, err := c.CombinedOutput(); err != nil {
 			panic(string(out))
 		}
@@ -42,8 +42,16 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// binary is where a built program lives. Windows only runs files that end in .exe.
+func binary(dir, name string) string {
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	return filepath.Join(dir, name)
+}
+
 func command(env []string, name string, args ...string) *exec.Cmd {
-	c := exec.Command(filepath.Join(bin, name), args...)
+	c := exec.Command(binary(bin, name), args...)
 	c.Env = append(os.Environ(), env...)
 	return c
 }
