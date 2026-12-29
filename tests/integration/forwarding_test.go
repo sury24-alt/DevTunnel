@@ -249,6 +249,9 @@ func TestConcurrentRequestsAreNotMixedUp(t *testing.T) {
 		fmt.Fprintf(w, "%s|%s", r.URL.Query().Get("id"), b)
 	}))
 	c := g.HTTP("")
+	// One connection for each worker. Without a limit Go opens spare ones, and
+	// Windows refuses connections when too many arrive at once.
+	c.Transport.(*http.Transport).MaxConnsPerHost = 100
 	var wg sync.WaitGroup
 	for w := range 100 {
 		wg.Go(func() {
