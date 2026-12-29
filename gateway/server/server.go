@@ -101,7 +101,7 @@ func New(cfg Config) (*Server, error) {
 	p := &proxy.Proxy{Registry: s.reg, Signer: cfg.Signer, BaseDomain: s.domain, ResponseTimeout: cfg.ResponseTimeout, Log: cfg.Log}
 	if cfg.Control != nil {
 		s.link = controlplane.NewLink(cfg.Control, s.reg, cfg.Log)
-		p.Workspaces, p.Traffic, p.Inspector = s.link.Workspaces, s.link.Traffic, s.link.Inspector
+		p.Workspaces, p.Traffic, p.Inspector, p.Lab = s.link.Workspaces, s.link.Traffic, s.link.Inspector, s.link.Lab
 		p.Recordings = cfg.Control.Forward(s.clientIP)
 	}
 	s.public = p.Handler(s.client)
@@ -413,7 +413,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, tlsCfg *tls.Config)
 	if s.link != nil {
 		stopped := make(chan struct{})
 		go func() { defer close(stopped); s.link.Run(ctx) }()
-		defer func() { cancel(); <-stopped; s.link.Finish() }()
+		defer func() { cancel(); <-stopped; s.link.Finish(); s.link.Lab.Close() }()
 	} else {
 		go s.watchKeys(ctx)
 	}
