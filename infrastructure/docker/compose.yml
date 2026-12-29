@@ -39,7 +39,7 @@ x-backend-env: &backend-env
 services:
   nginx:
     <<: *service
-    image: nginx:1.30-alpine
+    image: nginx:1.31-alpine
     ports: ["80:80", "443:443"]
     environment:
       TUNNEL_DOMAIN: ${TUNNEL_DOMAIN}
@@ -174,7 +174,7 @@ services:
 
   postgres:
     <<: *service
-    image: postgres:17-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: devtunnel
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
