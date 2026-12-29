@@ -1,0 +1,30 @@
+# PostgreSQL and Redis for development. scripts/dev.py starts these and runs
+# the backend, gateway and dashboard next to them.
+name: devtunnel
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: devtunnel
+      POSTGRES_PASSWORD: devtunnel
+      POSTGRES_DB: devtunnel
+    ports: ["127.0.0.1:${DEVTUNNEL_POSTGRES_PORT:-5432}:5432"]
+    volumes: ["postgres:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U devtunnel"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:8-alpine
+    # Nothing in Redis needs to survive a restart.
+    command: ["redis-server", "--save", "", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-ttl"]
+    ports: ["127.0.0.1:${DEVTUNNEL_REDIS_PORT:-6379}:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+volumes:
+  postgres:
