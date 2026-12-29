@@ -364,14 +364,20 @@ def monitoring(compose: Callable[..., str]) -> None:
     grafana = httpx.Client(base_url="http://127.0.0.1:3000", auth=("admin", password), trust_env=False, timeout=30)
     assert httpx.get("http://127.0.0.1:3000/api/dashboards/uid/devtunnel", trust_env=False).status_code == 401
     assert grafana.get("/api/dashboards/uid/devtunnel").status_code == 200
-    empty = []
-    for panel in board["panels"]:
-        targets = [{**t, "intervalMs": 15000, "maxDataPoints": 100} for t in panel["targets"]]
-        r = grafana.post("/api/ds/query", json={"from": "now-15m", "to": "now", "queries": targets})
-        assert r.status_code == 200, f"{panel['title']}: {r.text}"
-        if not any(f["data"]["values"] for x in r.json()["results"].values() for f in x["frames"]):
-            empty.append(panel["title"])
-    assert not {"Connected tunnels", "Memory", "Services that answer", "Tunnels and open requests"} & set(empty), empty
+    needed = {"Connected tunnels", "Memory", "Services that answer", "Tunnels and open requests"}
+
+    def with_data() -> set[str]:
+        found = set()
+        for panel in board["panels"]:
+            targets = [{**t, "intervalMs": 15000, "maxDataPoints": 100} for t in panel["targets"]]
+            r = grafana.post("/api/ds/query", json={"from": "now-15m", "to": "now", "queries": targets})
+            assert r.status_code == 200, f"{panel['title']}: {r.text}"
+            if any(f["data"]["values"] for x in r.json()["results"].values() for f in x["frames"]):
+                found.add(panel["title"])
+        return found
+
+    # The first measurements take a moment to show up.
+    until(lambda: needed <= with_data(), "data in Grafana", 60)
     step(f"Prometheus reads all services, and Grafana's {len(board['panels'])} panels work")
 
 
