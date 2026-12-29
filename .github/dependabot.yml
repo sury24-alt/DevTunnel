@@ -1,0 +1,27 @@
+# One pull request a month for each part, not one for each package.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule: { interval: monthly }
+    groups: { go: { patterns: ["*"] } }
+  - package-ecosystem: pip
+    directory: /backend
+    schedule: { interval: monthly }
+    groups: { python: { patterns: ["*"] } }
+  - package-ecosystem: npm
+    directories: [/apps/dashboard, /sdk/browser-recorder]
+    schedule: { interval: monthly }
+    groups: { npm: { patterns: ["*"] } }
+  - package-ecosystem: docker
+    directory: /infrastructure/docker
+    schedule: { interval: monthly }
+    groups: { images: { patterns: ["*"] } }
+  - package-ecosystem: docker-compose
+    directory: /infrastructure/docker
+    schedule: { interval: monthly }
+    groups: { compose: { patterns: ["*"] } }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    groups: { actions: { patterns: ["*"] } }

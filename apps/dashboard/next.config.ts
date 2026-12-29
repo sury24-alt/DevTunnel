@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  output: "standalone", // for infrastructure/docker/dashboard.Dockerfile
   poweredByHeader: false,
   devIndicators: { position: "bottom-right" },
   turbopack: {

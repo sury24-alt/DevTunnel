@@ -1,0 +1,20 @@
+# Changes to compose.yml for tests/production/smoke.py, which has neither a
+# Supabase project nor public names. Everything else is as in production.
+x-local: &local
+  DEVTUNNEL_ENV: development
+  DEVTUNNEL_AUTH_MODE: local
+
+services:
+  migrate: { environment: *local }
+  backend: { environment: *local }
+  worker:
+    environment: *local
+    # *.localhost means this machine, so the worker must share it with Nginx.
+    networks: !reset null
+    network_mode: service:nginx
+  nginx:
+    networks:
+      edge:
+      data:
+      outbound:
+      monitoring: { aliases: [worker] }

@@ -175,6 +175,33 @@ rules: status, headers except those that always vary, and JSON field by field.
 People can add fields to ignore, which the next replay of that address takes
 over. If a body was not kept, the result is "not fully comparable", never "same".
 
+## Production (phase 5)
+
+```
+internet ──443──> nginx ──┬──> gateway ────┐
+                          └──> dashboard ──┴──> backend ──> postgres, redis, storage
+                                                                  │
+                             Docker socket <── worker ────────────┘
+prometheus ──> gateway, backend, worker      grafana ──> prometheus
+```
+
+Docker networks separate the parts: Nginx cannot reach the backend or the
+databases, and the dashboard cannot reach the databases. The databases have no
+way out to the internet. Containers of our own run without root, privileges or
+a writable disk.
+
+Nginx replaces `X-Forwarded-For` instead of extending it, since it is the first
+server that a visitor reaches. When the network lab breaks a connection, Nginx
+drops the visitor's too. If the gateway is down, it answers 502.
+
+Each service has a separate port for Prometheus, which is not published. Metrics
+have no labels for tunnels, workspaces or people, so they reveal no names and
+cannot grow without limit. Traffic per tunnel stays in PostgreSQL, where
+permissions apply.
+
+There is no distributed tracing. One request passes only a few parts, and the
+gateway's timing covers the longest of them.
+
 ## State
 
 | Data | Standalone gateway | With the control plane |
@@ -210,8 +237,8 @@ within seconds.
 - Faults affect HTTP and WebSocket traffic that passes the gateway, for everybody at
   that address. Calls that an application makes by itself, for example to its
   database, are not affected.
-- Behind a reverse proxy such as Nginx, visitors see its 502 page instead of a
-  broken connection.
+- Behind Nginx with `infrastructure/nginx/devtunnel.conf`, visitors see its 502
+  page instead of a broken connection. The production setup handles this.
 - A replay sends JSON with its fields sorted and indented, so a signature over the
   original bytes no longer matches. Bodies over 32 KB, and other types, have to
   be entered again. WebSocket connections cannot be replayed.

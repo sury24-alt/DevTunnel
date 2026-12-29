@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -345,6 +346,9 @@ func TestSecretsOnDisk(t *testing.T) {
 	t.Setenv("DEVTUNNEL_CONFIG", filepath.Join(dir, "sub", "config.json"))
 	if err := (&config.Config{Server: "https://x", APIKey: "k"}).Save(); err != nil {
 		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		return // files there inherit the access rules of the user's profile
 	}
 	for _, f := range []string{"keys.json", "sub/config.json"} {
 		if fi, err := os.Stat(filepath.Join(dir, f)); err != nil || fi.Mode().Perm() != 0o600 {

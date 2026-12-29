@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"regexp"
 	"strings"
 	"syscall"
@@ -170,12 +171,17 @@ func TestLoginExposeShareRevoke(t *testing.T) {
 		t.Errorf("share: %v %s", err, b)
 	}
 	// Ctrl+C is a normal way to stop.
-	if err := agent.Process.Signal(syscall.SIGINT); err != nil {
+	windows := runtime.GOOS == "windows" // cannot send it to another process
+	stop := func() error { return agent.Process.Signal(syscall.SIGINT) }
+	if windows {
+		stop = agent.Process.Kill
+	}
+	if err := stop(); err != nil {
 		t.Fatal(err)
 	}
 	for range lines {
 	}
-	if err := agent.Wait(); err != nil {
+	if err := agent.Wait(); err != nil && !windows {
 		t.Errorf("exit after Ctrl+C: %v %s", err, stderr.String())
 	}
 	id := strings.Split(key, "_")[1]
