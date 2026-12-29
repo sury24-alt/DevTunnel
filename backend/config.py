@@ -7,6 +7,8 @@ from urllib.parse import urlsplit
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+DEV_S3_SECRET = "devtunnel-local"  # noqa: S105
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="DEVTUNNEL_", env_file=".env", extra="ignore")
@@ -28,6 +30,12 @@ class Settings(BaseSettings):
     supabase_url: str = ""
     supabase_publishable_key: str = ""
 
+    # Any S3-compatible server. The defaults match docker-compose.yml.
+    s3_endpoint: str = "http://127.0.0.1:8333"
+    s3_bucket: str = "devtunnel"
+    s3_access_key: str = "devtunnel"
+    s3_secret_key: SecretStr = SecretStr(DEV_S3_SECRET)
+
     api_rate_per_minute: int = 600
     auth_rate_per_minute: int = 20
 
@@ -36,6 +44,10 @@ class Settings(BaseSettings):
     max_routes_per_workspace: int = 50
     max_members_per_workspace: int = 100
     max_keys_per_member: int = 20
+    max_recordings_per_workspace: int = 100
+    max_recording_bytes: int = 30 * 1024 * 1024
+    max_tests_per_workspace: int = 200
+    max_active_runs_per_workspace: int = 3
 
     @model_validator(mode="after")
     def check(self) -> Self:
@@ -49,6 +61,8 @@ class Settings(BaseSettings):
                 )
             if self.env == "production" and not self.supabase_url.startswith("https://"):
                 raise ValueError("DEVTUNNEL_SUPABASE_URL must use https://")
+        if self.env == "production" and self.s3_secret_key.get_secret_value() == DEV_S3_SECRET:
+            raise ValueError("set DEVTUNNEL_S3_SECRET_KEY; the default is for development only")
         self.supabase_url = self.supabase_url.rstrip("/")
         self.public_url = self.public_url.rstrip("/")
         self.dashboard_url = self.dashboard_url.rstrip("/")

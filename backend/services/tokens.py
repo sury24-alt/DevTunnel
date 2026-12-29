@@ -15,6 +15,8 @@ from backend.config import get_settings
 ISSUER = "devtunnel"
 CONNECT_TTL = 120
 ACCESS_PARAM = "__devtunnel_access"
+RECORD_PARAM = "__devtunnel_record"
+RECORD_AUDIENCE = "devtunnel-record"
 # The gateway refuses tokens "issued in the future", so allow for its clock
 # being a little behind ours.
 CLOCK_SKEW = 30
@@ -69,6 +71,24 @@ def _link(audience: str, workspace_id: uuid.UUID, name: str, ttl: int) -> tuple[
 def tunnel_link(workspace_id: uuid.UUID, name: str, ttl: int) -> tuple[str, str, datetime]:
     """Returns (url, token, expiry) of a link that opens one private tunnel."""
     return _link("devtunnel-visit", workspace_id, name, ttl)
+
+
+def record_link(workspace_id: uuid.UUID, visit_url: str, name: str, recording_id: uuid.UUID, ttl: int) -> str:
+    """Extends an access link so that it also offers to record a bug."""
+    token, _ = _sign(RECORD_AUDIENCE, workspace_id, ttl, tunnel=name, rid=str(recording_id))
+    return f"{visit_url}&{urlencode({RECORD_PARAM: token})}"
+
+
+def verify_record(token: str) -> tuple[uuid.UUID, uuid.UUID] | None:
+    """Returns the workspace and recording that a recorder may write to."""
+    try:
+        claims = jwt.decode(
+            token, get_settings().signing_secret.get_secret_value(), algorithms=["HS256"],
+            audience=RECORD_AUDIENCE, issuer=ISSUER, options={"require": ["exp", "sub", "rid"]},
+        )  # fmt: skip
+        return uuid.UUID(claims["sub"]), uuid.UUID(claims["rid"])
+    except (jwt.InvalidTokenError, ValueError):
+        return None
 
 
 def workspace_link(workspace_id: uuid.UUID, slug: str, ttl: int) -> tuple[str, str, datetime]:

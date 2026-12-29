@@ -1,6 +1,9 @@
+import re
+
 import pytest
 
 from backend.tests.conftest import World
+from backend.tests.test_debugging import debugging_data
 
 
 def test_signup_login_refresh(world: World):
@@ -115,6 +118,23 @@ MATRIX = [
     ("DELETE", "/tunnels/{tunnel}", None, ADMIN),
     ("DELETE", "/api-keys/{key}", None, ADMIN),
     ("GET", "/audit-logs?workspace_id={ws}", None, ADMIN),
+    ("GET", "/recordings?workspace_id={ws}", None, VIEWER),
+    ("POST", "/recordings", {"workspace_id": "{ws}", "title": "x"}, VIEWER),
+    ("GET", "/recordings/{recording}", None, VIEWER),
+    ("GET", "/recordings/{recording}/chunks/1", None, VIEWER),
+    ("POST", "/recordings/{recording}/finish", None, DEVELOPER),
+    ("DELETE", "/recordings/{recording}", None, ADMIN),
+    ("GET", "/requests?workspace_id={ws}", None, DEVELOPER),
+    ("GET", "/requests/{request}", None, DEVELOPER),
+    ("PATCH", "/workspaces/{ws}", {"inspect_requests": True}, ADMIN),
+    ("POST", "/tests/generate", {"recording_id": "{recording}"}, DEVELOPER),
+    ("GET", "/tests?workspace_id={ws}", None, DEVELOPER),
+    ("GET", "/tests/{test}", None, DEVELOPER),
+    ("PATCH", "/tests/{test}", {"name": "y"}, DEVELOPER),
+    ("POST", "/tests/{test}/approve", None, DEVELOPER),
+    ("POST", "/tests/run", {"test_id": "{test}"}, DEVELOPER),
+    ("GET", "/tests/runs/{run}/screenshot.png", None, DEVELOPER),
+    ("DELETE", "/tests/{test}", None, DEVELOPER),
     ("GET", "/workspaces/{ws}/invites", None, ADMIN),
     ("POST", "/workspaces/{ws}/invites", {"email": "n@example.com", "role": "viewer"}, ADMIN),
     ("PATCH", "/workspaces/{ws}", {"public": True}, ADMIN),
@@ -136,7 +156,11 @@ def test_permissions(world: World, method, path, body, needs, who):
     tunnel = ann.post("/tunnels", {"workspace_id": ws["id"], "name": "web"})
     route = ann.post("/routes", {"workspace_id": ws["id"], "path_prefix": "/", "tunnel_id": tunnel["id"]})
     ids = {"ws": ws["id"], "tunnel": tunnel["id"], "route": route["id"], "ann": ann.id}
-    ids["key"] = world.key(ann, ws).split("_")[1]
+    key = world.key(ann, ws)
+    ids["key"] = key.split("_")[1]
+    if re.search("recording|request|test", path):
+        world.sync([world.live(tunnel["id"], ws, key)])
+        ids |= debugging_data(world, ann, ws, tunnel)
 
     def fill(v):
         return v.format(**ids) if isinstance(v, str) else v

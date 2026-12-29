@@ -2,8 +2,8 @@
 """Runs all of DevTunnel on this computer: python3 scripts/dev.py
 
 Needs Go 1.27, Node.js 22, Python 3.12 and Docker. With --no-docker it uses the
-PostgreSQL and Redis that .env points to. Ctrl+C stops everything except the
-two containers; `docker compose stop` stops those.
+PostgreSQL, Redis and S3 storage that .env points to. Ctrl+C stops everything
+except the three containers; `docker compose stop` stops those.
 """
 
 import argparse
@@ -94,6 +94,12 @@ def serve(env: dict[str, str]) -> int:
              "--public-url", gateway.geturl(), "--control-plane-url", api.geturl(), "--region", "Local"],
             ROOT,
         ),
+        # Threads work on every system; the browsers run in containers anyway.
+        "worker": (
+            [PYTHON, "-m", "celery", "-A", "workers.app", "--quiet", "worker", "--pool", "threads", "--concurrency", "2",
+             "--loglevel", "warning"],
+            ROOT,
+        ),
         "dashboard": (
             ["node", next_cli, "dev", "--hostname", site.hostname, "--port", site.port],
             ROOT / "apps/dashboard",
@@ -128,6 +134,7 @@ def serve(env: dict[str, str]) -> int:
         while not answers(api.geturl() + "/healthz") and processes["backend"].poll() is None:
             time.sleep(0.2)
         start("gateway")
+        start("worker")
         start("dashboard")
         while not answers(site.geturl() + "/login") and processes["dashboard"].poll() is None:
             time.sleep(0.3)

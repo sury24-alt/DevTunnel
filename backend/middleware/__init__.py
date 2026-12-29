@@ -7,11 +7,17 @@ class HardeningMiddleware:
 
     def __init__(self, app: ASGIApp, max_body: int = 64 * 1024, max_internal_body: int = 8 * 1024 * 1024) -> None:
         self.app, self.max_body, self.max_internal_body = app, max_body, max_internal_body
+        self.max_test_body = 1024 * 1024  # up to 300 steps
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
-        limit = self.max_internal_body if scope["path"].startswith("/internal/") else self.max_body
+        if scope["path"].startswith(("/internal/", "/recorder/")):
+            limit = self.max_internal_body
+        elif scope["path"].startswith("/api/v1/tests/"):
+            limit = self.max_test_body
+        else:
+            limit = self.max_body
         read = 0
         started = refused = False
 

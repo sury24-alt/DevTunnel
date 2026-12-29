@@ -38,7 +38,7 @@ ROLE_CHECK = "role in ('viewer', 'developer', 'admin', 'owner')"
 
 
 class Base(DeclarativeBase):
-    type_annotation_map = {datetime: DateTime(timezone=True), dict[str, Any]: JSONB}
+    type_annotation_map = {datetime: DateTime(timezone=True), dict[str, Any]: JSONB, list[dict[str, Any]]: JSONB}
 
 
 def _created() -> Mapped[datetime]:
@@ -70,6 +70,8 @@ class Workspace(Base):
     # Lets anyone open the shared address without an access link.
     public: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     allow_public_tunnels: Mapped[bool] = mapped_column(default=True, server_default=text("true"))
+    # Keeps a redacted copy of every request for a day.
+    inspect_requests: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     created_at: Mapped[datetime] = _created()
 
 
@@ -159,6 +161,117 @@ class TunnelMetric(Base):
     errors: Mapped[int] = mapped_column(Integer)
     # Counts per bucket of services.metrics.BOUNDS_MS, plus one for the rest.
     latency: Mapped[list[int]] = mapped_column(ARRAY(Integer))
+
+
+class Recording(Base):
+    """A bug recording. Its browser events are in object storage, one object
+    per chunk; everything else is in PostgreSQL."""
+
+    __tablename__ = "recordings"
+    __table_args__ = (
+        CheckConstraint("status in ('waiting', 'recording', 'complete')", name="status"),
+        Index("ix_recordings_workspace", "workspace_id", "created_at"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    # The tunnel name or workspace address that is recorded.
+    host: Mapped[str] = mapped_column(String(50))
+    title: Mapped[str] = mapped_column(String(80))
+    note: Mapped[str] = mapped_column(String(2000), default="", server_default="")
+    app_version: Mapped[str | None] = mapped_column(String(80))
+    # Whether typed text is kept, except in password-like fields.
+    keep_inputs: Mapped[bool]
+    status: Mapped[str] = mapped_column(String(16), default="waiting")
+    start_url: Mapped[str | None] = mapped_column(String(2000))
+    user_agent: Mapped[str | None] = mapped_column(String(400))
+    width: Mapped[int | None]
+    height: Mapped[int | None]
+    # Browser clock minus ours, to line up browser events and requests.
+    clock_offset_ms: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    size: Mapped[int] = mapped_column(default=0, server_default="0")
+    steps: Mapped[int] = mapped_column(default=0, server_default="0")
+    errors: Mapped[int] = mapped_column(default=0, server_default="0")
+    created_at: Mapped[datetime] = _created()
+    started_at: Mapped[datetime | None]
+    ended_at: Mapped[datetime | None]
+
+
+class RecordingChunk(Base):
+    __tablename__ = "recording_chunks"
+    recording_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("recordings.id", ondelete="CASCADE"), primary_key=True)
+    seq: Mapped[int] = mapped_column(primary_key=True)
+    events: Mapped[int]
+    steps: Mapped[list[dict[str, Any]]]
+    errors: Mapped[list[dict[str, Any]]]
+
+
+class InspectedRequest(Base):
+    """One HTTP request, redacted by the gateway."""
+
+    __tablename__ = "inspected_requests"
+    __table_args__ = (
+        Index("ix_inspected_requests_workspace", "workspace_id", "id"),
+        Index("ix_inspected_requests_recording", "recording_id"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
+    recording_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("recordings.id", ondelete="CASCADE"))
+    tunnel_id: Mapped[uuid.UUID]
+    host: Mapped[str] = mapped_column(String(50))
+    at: Mapped[datetime]
+    method: Mapped[str]
+    path: Mapped[str]
+    status: Mapped[int]  # 0 if the visitor left before an answer
+    duration_ms: Mapped[float]
+    request: Mapped[dict[str, Any]]
+    response: Mapped[dict[str, Any]]
+
+
+class TestCase(Base):
+    """A browser test. The steps are data; its code is generated from them."""
+
+    __test__ = False  # not for pytest
+    __tablename__ = "test_cases"
+    __table_args__ = (Index("ix_test_cases_workspace", "workspace_id", "created_at"),)
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
+    recording_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("recordings.id", ondelete="SET NULL"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    name: Mapped[str] = mapped_column(String(80))
+    host: Mapped[str] = mapped_column(String(50))
+    width: Mapped[int]
+    height: Mapped[int]
+    steps: Mapped[list[dict[str, Any]]]
+    # What could not be turned into steps.
+    notes: Mapped[list[str]] = mapped_column(ARRAY(String))
+    created_at: Mapped[datetime] = _created()
+    # Any change to the steps clears the approval.
+    approved_at: Mapped[datetime | None]
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class TestRun(Base):
+    __test__ = False
+    __tablename__ = "test_runs"
+    __table_args__ = (
+        CheckConstraint("status in ('queued', 'running', 'passed', 'failed', 'error')", name="status"),
+        Index("ix_test_runs_test", "test_id", "created_at"),
+        Index("ix_test_runs_workspace_status", "workspace_id", "status"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
+    test_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("test_cases.id", ondelete="CASCADE"))
+    started_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    steps: Mapped[list[dict[str, Any]]]  # as approved when the run started
+    failed_step: Mapped[int | None]
+    message: Mapped[str] = mapped_column(default="", server_default="")
+    duration_ms: Mapped[int | None]
+    artifacts: Mapped[list[str]] = mapped_column(ARRAY(String), default=list)
+    created_at: Mapped[datetime] = _created()
+    started_at: Mapped[datetime | None]
+    finished_at: Mapped[datetime | None]
 
 
 class AuditLog(Base):
