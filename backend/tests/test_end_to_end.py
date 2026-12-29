@@ -190,6 +190,8 @@ def test_two_developers_share_one_address(world: World, stack: SimpleNamespace, 
     page = stack.browse("acme", "/shop?q=1", headers=cookie).json()
     assert (page["app"], page["path"]) == ("frontend", "/shop?q=1")
     assert page["headers"]["Cookie"] == "theirs=1", "our cookie must not reach the application"
+    # The second route may arrive one sync after the first.
+    until(lambda: stack.browse("acme", "/api", headers=cookie).json()["app"] == "backend", "the second route")
     r = stack.browse("acme", "/api/items%2F1?q=2", headers={**cookie, "X-Forwarded-Prefix": "/forged"}).json()
     assert (r["app"], r["path"], r["headers"]["X-Forwarded-Prefix"]) == ("backend", "/items%2F1?q=2", "/api")
     assert stack.browse("acme", "/api", headers=cookie).json()["path"] == "/"
