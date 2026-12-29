@@ -1,4 +1,4 @@
-FROM python:3.13-slim AS backend
+FROM python:3.15-slim AS backend
 WORKDIR /app
 COPY backend/requirements.txt backend/
 RUN pip install --no-cache-dir --root-user-action=ignore -r backend/requirements.txt
