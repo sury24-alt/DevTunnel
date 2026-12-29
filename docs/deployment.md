@@ -40,7 +40,7 @@ certificates are picked up within 30 seconds, without a restart.
 If Nginx already uses port 443, put it in front instead, with
 [`infrastructure/nginx/devtunnel.conf`](../infrastructure/nginx/devtunnel.conf).
 
-## 4. Keys
+## 4. Keys, without the control plane
 
 ```sh
 devtunnel-gateway keys create --user alice --data-dir /var/lib/devtunnel
@@ -53,3 +53,38 @@ as the gateway, so that it can read the file.
 Back up the data directory and keep it private: it holds the signing secret.
 
 `GET https://devtunnel.example/healthz` reports the gateway's state.
+
+## 5. Control plane and dashboard
+
+These steps have been run only on one development machine so far. Container
+images and a full server setup are planned for phase 5.
+
+You need PostgreSQL 16 or later, Redis, and a Supabase project. In Supabase,
+use asymmetric JWT signing keys: tokens signed with the legacy shared secret are
+refused. Copy `.env.example` to `.env`, readable only by the service user, and
+set:
+
+| Variable | Value |
+|---|---|
+| `DEVTUNNEL_ENV` | `production` |
+| `DEVTUNNEL_AUTH_MODE` | `supabase` |
+| `DEVTUNNEL_SUPABASE_URL`, `DEVTUNNEL_SUPABASE_PUBLISHABLE_KEY` | From the Supabase project |
+| `DEVTUNNEL_SIGNING_SECRET`, `DEVTUNNEL_GATEWAY_TOKEN` | Two different random values, for example from `openssl rand -hex 32` |
+| `DEVTUNNEL_DATABASE_URL`, `DEVTUNNEL_REDIS_URL` | Your databases |
+| `DEVTUNNEL_PUBLIC_URL` | `https://devtunnel.example` |
+| `DEVTUNNEL_DASHBOARD_URL` | The dashboard's address, on a **different domain** from the tunnels |
+| `DEVTUNNEL_API_URL` | `http://127.0.0.1:8000` |
+
+With those variables set for all three processes:
+
+```sh
+alembic -c backend/alembic.ini upgrade head
+uvicorn backend.main:app --port 8000
+devtunnel-gateway serve ... --control-plane-url http://127.0.0.1:8000
+cd apps/dashboard && npm ci && npm run build && npm start
+```
+
+Keep the backend off the internet: only the gateway and the dashboard talk to
+it. Put a reverse proxy with TLS in front of the dashboard, and have it set
+`X-Forwarded-For`. The backend trusts that header only from `127.0.0.1`; if the
+others run elsewhere, list them in uvicorn's `--forwarded-allow-ips`.

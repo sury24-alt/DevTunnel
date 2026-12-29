@@ -43,7 +43,7 @@ const (
 func Run(ctx context.Context, o Options) error {
 	fwd := newForwarder(o.Port, o.RewriteHost, o.OnRequest)
 	defer fwd.transport.CloseIdleConnections()
-	hello := protocol.Hello{InstanceID: rand.Text(), Public: o.Public, Version: o.Version}
+	hello := protocol.Hello{InstanceID: rand.Text(), Public: o.Public, Version: o.Version, LocalPort: o.Port}
 	everConnected := false
 	backoff := minBackoff
 	for {

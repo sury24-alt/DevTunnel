@@ -3,6 +3,8 @@ package connections
 
 import (
 	"errors"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -20,11 +22,15 @@ var (
 // Tunnel is one registered agent connection. Exported fields are immutable
 // once added.
 type Tunnel struct {
+	ID         string // of this connection
+	TunnelID   string // the control plane's ID, if there is one
 	Name       string
-	User       string
+	User       string // the owner: a user, or a workspace ID with a control plane
 	KeyID      string
 	InstanceID string
 	Public     bool
+	LocalPort  int
+	Version    string
 	Session    *protocol.Session
 	Limiter    *rate.Limiter
 	Since      time.Time
@@ -94,6 +100,13 @@ func (r *Registry) Lookup(name string) *Tunnel {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.byName[name]
+}
+
+// List returns the connected tunnels in no particular order.
+func (r *Registry) List() []*Tunnel {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.Collect(maps.Values(r.byName))
 }
 
 func (r *Registry) Len() int {
