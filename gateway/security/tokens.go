@@ -18,6 +18,9 @@ const (
 	issuer          = "devtunnel"
 	audienceConnect = "devtunnel-connect"
 	audienceVisit   = "devtunnel-visit"
+	// A link to a workspace never opens a tunnel of the same name, nor the
+	// reverse.
+	audienceWorkspace = "devtunnel-visit-workspace"
 
 	// ConnectTTL is short because the token is only used once, immediately,
 	// to open a connection. Agents fetch a new one for every reconnect.
@@ -27,12 +30,14 @@ const (
 
 var ErrBadToken = errors.New("invalid or expired token")
 
-// ConnectClaims let an agent open one named tunnel.
+// ConnectClaims let an agent open one named tunnel. Subject owns the tunnel:
+// a user in standalone mode, a workspace ID with a control plane.
 type ConnectClaims struct {
-	jwt.RegisteredClaims        // Subject is the user
-	Tunnel               string `json:"tunnel"`
-	KeyID                string `json:"kid"`
-	AllowPublic          bool   `json:"allow_public"`
+	jwt.RegisteredClaims
+	Tunnel      string `json:"tunnel"`
+	KeyID       string `json:"kid"`
+	AllowPublic bool   `json:"allow_public"`
+	TunnelID    string `json:"tid,omitempty"` // set by the control plane
 }
 
 // VisitClaims let a visitor open one private tunnel. Subject is the tunnel's
@@ -115,8 +120,18 @@ func (s *Signer) Visit(owner, tunnel string, ttl time.Duration) (string, time.Ti
 }
 
 func (s *Signer) VerifyVisit(token, owner, tunnel string) (*VisitClaims, error) {
+	return s.verifyVisit(token, audienceVisit, owner, tunnel)
+}
+
+// VerifyWorkspaceVisit checks a link to a workspace's shared address. Only
+// the control plane issues these.
+func (s *Signer) VerifyWorkspaceVisit(token, workspaceID, slug string) (*VisitClaims, error) {
+	return s.verifyVisit(token, audienceWorkspace, workspaceID, slug)
+}
+
+func (s *Signer) verifyVisit(token, audience, owner, tunnel string) (*VisitClaims, error) {
 	c := &VisitClaims{}
-	if err := s.parse(token, audienceVisit, c); err != nil {
+	if err := s.parse(token, audience, c); err != nil {
 		return nil, err
 	}
 	if c.Subject != owner || c.Tunnel != tunnel {

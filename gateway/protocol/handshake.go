@@ -25,6 +25,8 @@ type Hello struct {
 	InstanceID string `json:"instance_id"`
 	Public     bool   `json:"public"`
 	Version    string `json:"version"`
+	// LocalPort is shown to the team. It is information only.
+	LocalPort int `json:"local_port,omitempty"`
 }
 
 // Welcome is the gateway's reply once the tunnel is registered.

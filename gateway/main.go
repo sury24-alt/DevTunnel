@@ -20,6 +20,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sury24-alt/devtunnel/gateway/controlplane"
 	"github.com/sury24-alt/devtunnel/gateway/routing"
 	"github.com/sury24-alt/devtunnel/gateway/security"
 	"github.com/sury24-alt/devtunnel/gateway/server"
@@ -43,6 +44,8 @@ func serveCmd(dir *string) *cobra.Command {
 		devTLS, plainHTTP                       bool
 		trusted                                 []string
 	)
+	var controlURL, gatewayID string
+	host, _ := os.Hostname()
 	c := &cobra.Command{Use: "serve", Short: "Run the gateway", Args: cobra.NoArgs}
 	f := c.Flags()
 	f.StringVar(&cfg.PublicURL, "public-url", "https://devtunnel.localhost:8443", "base address; tunnels get its subdomains")
@@ -54,7 +57,9 @@ func serveCmd(dir *string) *cobra.Command {
 	f.StringVar(&redirectAddr, "http-redirect", "", "also listen here and redirect HTTP to HTTPS, e.g. :80")
 	f.StringSliceVar(&trusted, "trusted-proxy", nil, "CIDR whose X-Forwarded-* headers are believed (repeatable)")
 	f.StringVar(&cfg.Region, "region", "", "region name shown to agents")
-	f.IntVar(&cfg.MaxTunnelsPerUser, "max-tunnels-per-user", 10, "connected tunnels per user")
+	f.IntVar(&cfg.MaxTunnelsPerUser, "max-tunnels-per-user", 10, "connected tunnels per user, or per workspace with a control plane")
+	f.StringVar(&controlURL, "control-plane-url", "", "backend address, e.g. http://127.0.0.1:8000; needs DEVTUNNEL_GATEWAY_TOKEN and DEVTUNNEL_SIGNING_SECRET. Without it, keys and names are local files")
+	f.StringVar(&gatewayID, "gateway-id", host, "unique name of this gateway for the control plane")
 	f.IntVar(&cfg.MaxTunnels, "max-tunnels", 1000, "connected tunnels in total")
 	f.IntVar(&cfg.MaxStreams, "max-concurrent-requests", 256, "requests in flight per tunnel")
 	f.Float64Var(&cfg.TunnelRate, "tunnel-rate", 100, "requests per second per tunnel")
@@ -73,11 +78,20 @@ func serveCmd(dir *string) *cobra.Command {
 			cfg.TrustedProxies = append(cfg.TrustedProxies, p)
 		}
 		var err error
-		if cfg.Keys, err = security.OpenKeyStore(*dir); err != nil {
-			return err
-		}
-		if cfg.Names, err = security.OpenNameStore(*dir, 20); err != nil {
-			return err
+		if controlURL != "" {
+			if os.Getenv("DEVTUNNEL_SIGNING_SECRET") == "" {
+				return errors.New("--control-plane-url needs DEVTUNNEL_SIGNING_SECRET, the same as the backend's")
+			}
+			if cfg.Control, err = controlplane.New(controlURL, os.Getenv("DEVTUNNEL_GATEWAY_TOKEN"), gatewayID); err != nil {
+				return err
+			}
+		} else {
+			if cfg.Keys, err = security.OpenKeyStore(*dir); err != nil {
+				return err
+			}
+			if cfg.Names, err = security.OpenNameStore(*dir, 20); err != nil {
+				return err
+			}
 		}
 		secret, err := security.LoadSecret(os.Getenv("DEVTUNNEL_SIGNING_SECRET"), *dir)
 		if err != nil {
