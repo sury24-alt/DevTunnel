@@ -174,7 +174,8 @@ services:
 
   postgres:
     <<: *service
-    image: postgres:19-alpine
+    # Another major version cannot read the existing data: dump and restore.
+    image: postgres:17-alpine
     environment:
       POSTGRES_USER: devtunnel
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
