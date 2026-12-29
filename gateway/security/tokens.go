@@ -22,6 +22,7 @@ const (
 	// reverse.
 	audienceWorkspace = "devtunnel-visit-workspace"
 	audienceRecord    = "devtunnel-record"
+	audienceReplay    = "devtunnel-replay"
 
 	// ConnectTTL is short because the token is only used once, immediately,
 	// to open a connection. Agents fetch a new one for every reconnect.
@@ -54,6 +55,13 @@ type VisitClaims struct {
 type RecordClaims struct {
 	VisitClaims
 	RecordingID string `json:"rid"`
+}
+
+// ReplayClaims mark a request as a replay, so that the gateway reports its
+// answer. They do not open a private address.
+type ReplayClaims struct {
+	VisitClaims
+	ReplayID string `json:"rpl"`
 }
 
 type Signer struct{ secret []byte }
@@ -144,6 +152,19 @@ func (s *Signer) VerifyRecord(token, owner, name string) (*RecordClaims, error) 
 		return nil, err
 	}
 	if c.Subject != owner || c.Tunnel != name || c.RecordingID == "" {
+		return nil, ErrBadToken
+	}
+	return c, nil
+}
+
+// VerifyReplay checks the mark that the control plane's worker puts on a
+// request to a tunnel or a workspace's address.
+func (s *Signer) VerifyReplay(token, owner, name string) (*ReplayClaims, error) {
+	c := &ReplayClaims{}
+	if err := s.parse(token, audienceReplay, c); err != nil {
+		return nil, err
+	}
+	if c.Subject != owner || c.Tunnel != name || c.ReplayID == "" {
 		return nil, ErrBadToken
 	}
 	return c, nil

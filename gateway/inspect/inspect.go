@@ -1,6 +1,6 @@
 // Package inspect keeps a redacted copy of requests for the dashboard. It
-// does so only for workspaces that turned inspection on, and for visitors who
-// are recording a bug. Secrets are removed here, before anything leaves the
+// does so only for workspaces that turned inspection on, for visitors who are
+// recording a bug, and for replayed requests. Secrets are removed here, before anything leaves the
 // gateway's memory.
 package inspect
 
@@ -40,7 +40,9 @@ type Entry struct {
 	WorkspaceID string    `json:"workspace_id"`
 	TunnelID    string    `json:"tunnel_id"`
 	RecordingID string    `json:"recording_id,omitempty"`
-	Host        string    `json:"host"` // tunnel name or workspace address
+	ReplayID    string    `json:"replay_id,omitempty"`
+	Fault       string    `json:"fault,omitempty"` // what the network lab did to it
+	Host        string    `json:"host"`            // tunnel name or workspace address
 	At          time.Time `json:"at"`
 	Method      string    `json:"method"`
 	Path        string    `json:"path"`
@@ -105,14 +107,21 @@ type Capture struct {
 }
 
 // Begin returns nil if this request is not to be captured.
-func (i *Inspector) Begin(r *http.Request, workspaceID, tunnelID, recordingID, host string) *Capture {
-	if i == nil || (recordingID == "" && !i.wants(workspaceID)) {
+func (i *Inspector) Begin(r *http.Request, workspaceID, tunnelID, recordingID, replayID, host string) *Capture {
+	if i == nil || (recordingID == "" && replayID == "" && !i.wants(workspaceID)) {
 		return nil
 	}
 	return &Capture{in: i, entry: Entry{
-		WorkspaceID: workspaceID, TunnelID: tunnelID, RecordingID: recordingID, Host: host,
+		WorkspaceID: workspaceID, TunnelID: tunnelID, RecordingID: recordingID, ReplayID: replayID, Host: host,
 		At: time.Now(), Method: clean(r.Method), Path: redactPath(r.URL),
 	}}
+}
+
+// Fault notes that the network lab disturbs this request.
+func (c *Capture) Fault(kind string) {
+	if c != nil {
+		c.entry.Fault = kind
+	}
 }
 
 // Request notes what the application receives.

@@ -2,9 +2,9 @@
 
 Secure remote development, collaborative debugging and network testing.
 
-**Status: phase 3 of 5.** The tunneling core, the team workspace, and bug
-recording with generated tests work. The network lab and request replay are not
-built yet. No AI services are used.
+**Status: phase 4 of 5.** The tunneling core, the team workspace, bug recording
+with generated tests, the network lab and request replay work. Production
+deployment is not finished. No AI services are used.
 
 ## What works today
 
@@ -30,6 +30,11 @@ built yet. No AI services are used.
 - A recording becomes a Playwright test by fixed rules. After someone approves
   its steps, it runs in a container without network access of its own, and
   returns the result, a screenshot and a trace.
+- Network lab: slow answers, slow connections, timeouts, lost and interrupted
+  connections, and HTTP errors such as 429, 500 and 503, for chosen paths and a
+  share of the requests. Each ends by itself, after an hour at most.
+- Request replay: sends an inspected request again, to the same or another
+  tunnel, and lists what changed in the answer.
 
 ## Run it on your computer
 
@@ -54,6 +59,9 @@ Then:
 5. Under **Bug recordings**, press **Record a bug** and open the link. When the
    recording is saved, **Generate test** turns it into a test. The first test
    run takes longer, because it downloads the browser image (about 1 GB).
+6. Under **Network lab**, press **Simulate a failure** and use your application.
+7. Under **Requests**, turn inspection on, use your application, open a request
+   and press **Send again**.
 
 Use Chrome, Edge or Firefox: they resolve `*.localhost` addresses by
 themselves. To share with people on other computers you need a server and a
@@ -118,10 +126,10 @@ its path in `DEVTUNNEL_TEST_CHROMIUM`.
 | Path | Contents |
 |---|---|
 | `agent/` | CLI: commands, login, connection, forwarding to the local port |
-| `gateway/` | Public server: protocol, routing, proxy, security, link to the backend |
+| `gateway/` | Public server: protocol, routing, proxy, security, network lab, link to the backend |
 | `backend/` | FastAPI control plane: accounts, workspaces, names, routes, traffic |
 | `sdk/browser-recorder/` | Script that records a bug in the tester's browser |
-| `workers/` | Test generator, and the worker that runs tests in containers |
+| `workers/` | Test generator, and the worker that runs tests in containers and replays requests |
 | `apps/dashboard/` | Next.js dashboard |
 | `scripts/dev.py` | Runs everything on one computer |
 | `tests/` | Integration, security, end-to-end and performance tests |

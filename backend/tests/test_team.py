@@ -135,6 +135,14 @@ MATRIX = [
     ("POST", "/tests/run", {"test_id": "{test}"}, DEVELOPER),
     ("GET", "/tests/runs/{run}/screenshot.png", None, DEVELOPER),
     ("DELETE", "/tests/{test}", None, DEVELOPER),
+    ("GET", "/faults?workspace_id={ws}", None, VIEWER),
+    ("POST", "/faults", {"workspace_id": "{ws}", "fault": {"kind": "reset"}}, DEVELOPER),
+    ("DELETE", "/faults/{fault}", None, DEVELOPER),
+    ("POST", "/replay", {"request_id": "{request}"}, DEVELOPER),
+    ("GET", "/replay?workspace_id={ws}", None, DEVELOPER),
+    ("GET", "/replay/{replay}", None, DEVELOPER),
+    ("PATCH", "/replay/{replay}", {"ignore": ["at"]}, DEVELOPER),
+    ("DELETE", "/replay/{replay}", None, DEVELOPER),
     ("GET", "/workspaces/{ws}/invites", None, ADMIN),
     ("POST", "/workspaces/{ws}/invites", {"email": "n@example.com", "role": "viewer"}, ADMIN),
     ("PATCH", "/workspaces/{ws}", {"public": True}, ADMIN),
@@ -158,9 +166,11 @@ def test_permissions(world: World, method, path, body, needs, who):
     ids = {"ws": ws["id"], "tunnel": tunnel["id"], "route": route["id"], "ann": ann.id}
     key = world.key(ann, ws)
     ids["key"] = key.split("_")[1]
-    if re.search("recording|request|test", path):
+    if re.search("recording|request|test|replay", path):
         world.sync([world.live(tunnel["id"], ws, key)])
         ids |= debugging_data(world, ann, ws, tunnel)
+        ids["replay"] = ann.post("/replay", {"request_id": ids["request"]}, 202)["id"]
+    ids["fault"] = ann.post("/faults", {"workspace_id": ws["id"], "fault": {"kind": "reset"}})["id"]
 
     def fill(v):
         return v.format(**ids) if isinstance(v, str) else v

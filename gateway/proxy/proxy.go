@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httputil"
 	"net/netip"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/sury24-alt/devtunnel/gateway/connections"
 	"github.com/sury24-alt/devtunnel/gateway/inspect"
+	"github.com/sury24-alt/devtunnel/gateway/lab"
 	"github.com/sury24-alt/devtunnel/gateway/protocol"
 	"github.com/sury24-alt/devtunnel/gateway/recorder"
 	"github.com/sury24-alt/devtunnel/gateway/routing"
@@ -28,6 +30,8 @@ const (
 	AccessParam = "__devtunnel_access"
 	// AccessHeader carries an access token from API clients.
 	AccessHeader = "X-Devtunnel-Access"
+	// ReplayHeader marks a request that the control plane's worker repeats.
+	ReplayHeader = "X-Devtunnel-Replay"
 
 	cookieSecure   = "__Host-devtunnel_access"
 	cookieInsecure = "devtunnel_access" // plain-HTTP development only
@@ -38,6 +42,7 @@ type Proxy struct {
 	Workspaces      *routing.Workspaces  // nil without a control plane
 	Traffic         *connections.Traffic // nil without a control plane
 	Inspector       *inspect.Inspector   // nil without a control plane
+	Lab             *lab.Lab             // nil without a control plane
 	Recordings      http.Handler         // the recorder's API; nil without a control plane
 	Signer          *security.Signer
 	BaseDomain      string
@@ -56,6 +61,7 @@ type exchange struct {
 	// inject is set for a page that needs the bug recorder.
 	inject  bool
 	capture *inspect.Capture
+	fault   *lab.Active // to apply to this request, or nil
 	// uploaded is set once the request body has been read to the end.
 	uploaded atomic.Bool
 }
@@ -146,7 +152,16 @@ func (p *Proxy) Handler(client func(*http.Request) (addr netip.Addr, https bool)
 				recordingID = c.RecordingID
 			}
 		}
-		ex.capture = p.Inspector.Begin(r, t.User, t.TunnelID, recordingID, name)
+		replayID := ""
+		if tok := r.Header.Get(ReplayHeader); tok != "" {
+			if c, err := p.Signer.VerifyReplay(tok, owner, name); err == nil {
+				replayID = c.ReplayID
+			}
+		}
+		ex.capture = p.Inspector.Begin(r, t.User, t.TunnelID, recordingID, replayID, name)
+		if ex.fault = p.Lab.Pick(owner, name, r.URL.EscapedPath(), rand.IntN); ex.fault != nil {
+			ex.capture.Fault(ex.fault.Kind)
+		}
 		if r.ProtoMajor == 1 && hasBody(r) {
 			// By default Go reads the rest of an HTTP/1 request before it
 			// sends the response, which would hold back an application that
@@ -247,6 +262,7 @@ func (p *Proxy) rewrite(pr *httputil.ProxyRequest) {
 	}
 	// The gateway's credentials are none of the application's business.
 	out.Header.Del(AccessHeader)
+	out.Header.Del(ReplayHeader)
 	stripCookies(out.Header)
 	proto := "http"
 	if ex.https {
@@ -303,7 +319,7 @@ func (p *Proxy) modifyResponse(resp *http.Response) error {
 	ex := resp.Request.Context().Value(ctxKey{}).(*exchange)
 	// Measured until the response starts, so that long downloads and event
 	// streams do not distort it.
-	p.Traffic.Record(ex.tunnel, resp.StatusCode, time.Since(ex.start))
+	p.count(ex, resp.StatusCode)
 	resp.Header.Set("X-Robots-Tag", "noindex, nofollow")
 	// Without this, one tunnel could set cookies that browsers would send to
 	// every other tunnel. Removing Domain keeps the cookie on its own host.
@@ -316,6 +332,14 @@ func (p *Proxy) modifyResponse(resp *http.Response) error {
 		recorder.Inject(resp)
 	}
 	return nil
+}
+
+// count leaves out requests that the network lab touched: they say nothing
+// about the application.
+func (p *Proxy) count(ex *exchange, status int) {
+	if ex.fault == nil {
+		p.Traffic.Record(ex.tunnel, status, time.Since(ex.start))
+	}
 }
 
 func (p *Proxy) confineCookie(c string) string {
@@ -336,8 +360,23 @@ func (p *Proxy) confineCookie(c string) string {
 
 func hasBody(r *http.Request) bool { return r.Body != nil && r.Body != http.NoBody }
 
-// RoundTrip carries one request over the tunnel.
+// RoundTrip carries one request over the tunnel, through the network lab if a
+// fault applies to it.
 func (p *Proxy) RoundTrip(req *http.Request) (*http.Response, error) {
+	ex := req.Context().Value(ctxKey{}).(*exchange)
+	if ex.fault != nil {
+		return p.Lab.RoundTrip(ex.fault, req, tunnelTransport{p})
+	}
+	return p.overTunnel(req)
+}
+
+type tunnelTransport struct{ p *Proxy }
+
+func (t tunnelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return t.p.overTunnel(req)
+}
+
+func (p *Proxy) overTunnel(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
 	ex := ctx.Value(ctxKey{}).(*exchange)
 	length := req.ContentLength
@@ -456,10 +495,15 @@ func (p *Proxy) handleError(w http.ResponseWriter, r *http.Request, err error) {
 		ex.capture.Failed(0)
 		return // the visitor left
 	}
+	if errors.Is(err, lab.ErrInjected) {
+		// The visitor must see a broken connection, not an error page.
+		ex.capture.Failed(0)
+		panic(http.ErrAbortHandler)
+	}
 	code := http.StatusBadGateway
 	defer func() { ex.capture.Failed(code) }()
 	p.Log.Info("request failed", "tunnel", ex.tunnel.Name, "error", err)
-	p.Traffic.Record(ex.tunnel, http.StatusBadGateway, time.Since(ex.start))
+	p.count(ex, http.StatusBadGateway)
 	switch {
 	case errors.Is(err, errResponseTimeout):
 		code = http.StatusGatewayTimeout

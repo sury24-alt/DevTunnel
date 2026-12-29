@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/form";
 import { useAction } from "@/hooks/use-action";
 import { useWorkspace } from "@/hooks/use-workspace";
 import { atLeast, call, get, type RequestSummary } from "@/lib/api";
+import { FAULTS } from "@/lib/faults";
 
 const PAGE = 100;
 
@@ -101,6 +102,11 @@ export default function Page() {
                     </td>
                     <td>
                       <HttpStatus status={r.status} />
+                      {r.fault && (
+                        <span className="block whitespace-nowrap text-warning" title={`Network lab: ${FAULTS[r.fault].label.toLowerCase()}`}>
+                          Simulated
+                        </span>
+                      )}
                     </td>
                     <td className="whitespace-nowrap tabular-nums">{Math.round(r.duration_ms).toLocaleString("en")} ms</td>
                     <td className="whitespace-nowrap text-muted-foreground">{r.host}</td>

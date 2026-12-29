@@ -32,7 +32,7 @@ func capture(t *testing.T, reqBody, reqType string, resp *http.Response) (Entry,
 	r.Header.Set("Authorization", "Bearer S3CRET")
 	r.Header.Set("Cookie", "a=S3CRET")
 	r.Header.Set("Referer", "https://x.test/?token=S3CRET#S3CRET")
-	c := in.Begin(r, "w", "t", "", "web")
+	c := in.Begin(r, "w", "t", "", "", "web")
 	c.Request(r)
 	_, _ = io.Copy(io.Discard, r.Body)
 	c.Response(resp)
@@ -96,18 +96,21 @@ func TestWhatCannotBeCheckedIsNotKept(t *testing.T) {
 func TestOnlyWhereTurnedOn(t *testing.T) {
 	in := &Inspector{}
 	r := httptest.NewRequest("GET", "/", nil)
-	if in.Begin(r, "w", "t", "", "web") != nil {
+	if in.Begin(r, "w", "t", "", "", "web") != nil {
 		t.Error("captured before being turned on")
 	}
 	in.SetEnabled([]string{"w"})
-	if in.Begin(r, "other", "t", "", "web") != nil {
+	if in.Begin(r, "other", "t", "", "", "web") != nil {
 		t.Error("captured another workspace")
 	}
-	if in.Begin(r, "other", "t", "rec", "web") == nil {
+	if in.Begin(r, "other", "t", "rec", "", "web") == nil {
 		t.Error("a recording must be captured")
 	}
+	if in.Begin(r, "other", "t", "", "rpl", "web") == nil {
+		t.Error("a replay must be captured")
+	}
 	var none *Inspector
-	none.Begin(r, "w", "t", "rec", "web").Failed(502)
+	none.Begin(r, "w", "t", "rec", "", "web").Failed(502)
 }
 
 func TestPendingIsBounded(t *testing.T) {

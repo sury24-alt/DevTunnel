@@ -128,6 +128,53 @@ container's stdin and stdout. The worker opens the real connections: to the
 tested address, and to public addresses on ports 80 and 443 for fonts and
 scripts from a CDN.
 
+## Failures and replays (phase 4)
+
+### Network lab
+
+```
+visitor ──> gateway ──TCP──> Toxiproxy ──TCP──> gateway ──> agent ──> application
+                     only requests that a fault hits
+```
+
+The backend sends the faults in force with every sync, so a change takes effect
+within about 2 seconds. A fault names an address, a path, a share of the
+requests and an end. The most specific path wins, then the newest fault.
+
+Toxiproxy runs as a library inside the gateway, on loopback connections. As a
+separate server it would have to connect back into the gateway for every request,
+and be deployed and secured. Each request that a fault hits gets a connection of its
+own. If the fault ends that connection, the gateway drops the visitor's too,
+instead of sending an error page.
+
+| Failure | Toxic | Does the application get the request? |
+|---|---|---|
+| Slow answers | `latency` | yes |
+| Slow connection | `bandwidth` | yes |
+| Timeout | `timeout` | yes, but its answer is lost |
+| Connection lost | `reset_peer` | no |
+| Interrupted answer | `limit_data` | yes |
+| HTTP error | none; the gateway answers | no |
+
+Requests that a fault hit are marked in the request list, and left out of the
+traffic numbers.
+
+### Replay
+
+1. A developer picks an inspected request, fills in the secrets that were not
+   kept, and confirms if the method can change data.
+2. The backend stores what to send, encrypted, and queues the replay's ID.
+3. The worker takes the text, deletes it from the database, and sends the
+   request to the gateway with an access token and a signed mark.
+4. The gateway sees the mark, captures and redacts the exchange as usual, and
+   reports it as the replay's answer.
+
+So both answers went through the same redaction, and the worker stores nothing
+that it receives. The comparison is computed when somebody looks, by fixed
+rules: status, headers except those that always vary, and JSON field by field.
+People can add fields to ignore, which the next replay of that address takes
+over. If a body was not kept, the result is "not fully comparable", never "same".
+
 ## State
 
 | Data | Standalone gateway | With the control plane |
@@ -139,11 +186,13 @@ scripts from a CDN.
 | Recordings' events, screenshots, traces | – | S3 storage, 30 days |
 | Steps, errors, tests, runs | – | PostgreSQL; recordings and runs 30 days |
 | Inspected requests | – | PostgreSQL, 24 hours and at most 2,000 per workspace; those of a recording as long as the recording |
+| Faults | – | PostgreSQL, 7 days after they end; Gateway memory while in force |
+| Replays, with both answers | – | PostgreSQL, 30 days and at most 200 per workspace |
 | Traffic per tunnel and minute | – | PostgreSQL, 30 days |
 | Rate limits | Gateway memory | Gateway memory for tunnels; Redis for the API |
 | Signing secret | File or `DEVTUNNEL_SIGNING_SECRET` | `DEVTUNNEL_SIGNING_SECRET`, on both |
 
-Redis also queues test runs, by ID only. If it loses its data, waiting runs are
+Redis also queues test runs and replays, by ID only. If it loses its data, waiting runs are
 reported as failed and can be started again. Everything else in it is rebuilt
 within seconds.
 
@@ -158,6 +207,14 @@ within seconds.
   forbids scripts from their own address and uses no nonce.
 - Playback loads images and styles from their original address, so those behind
   a private tunnel can be missing.
+- Faults affect HTTP and WebSocket traffic that passes the gateway, for everybody at
+  that address. Calls that an application makes by itself, for example to its
+  database, are not affected.
+- Behind a reverse proxy such as Nginx, visitors see its 502 page instead of a
+  broken connection.
+- A replay sends JSON with its fields sorted and indented, so a signature over the
+  original bytes no longer matches. Bodies over 32 KB, and other types, have to
+  be entered again. WebSocket connections cannot be replayed.
 - WebTransport and HTTP/2 to the local application are not supported.
 - Response times are measured until the first byte, and grouped into buckets, so
   the P95 is an estimate.
