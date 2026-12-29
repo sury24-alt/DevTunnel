@@ -7,8 +7,11 @@ import (
 	"crypto/x509"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/coder/websocket"
@@ -34,10 +37,28 @@ func NewHTTPClient(caFile string) (*http.Client, error) {
 		}
 	}
 	return &http.Client{Transport: &http.Transport{
-		Proxy: http.ProxyFromEnvironment, TLSClientConfig: tc,
+		Proxy: func(r *http.Request) (*url.URL, error) {
+			if isLocal(r.URL.Hostname()) {
+				return nil, nil
+			}
+			return http.ProxyFromEnvironment(r)
+		},
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if host, port, err := net.SplitHostPort(addr); err == nil && isLocal(host) {
+				addr = net.JoinHostPort("localhost", port)
+			}
+			return dialer.DialContext(ctx, network, addr)
+		},
+		TLSClientConfig: tc,
 		TLSHandshakeTimeout: 10 * time.Second, IdleConnTimeout: 30 * time.Second,
 	}}, nil
 }
+
+var dialer = &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
+
+// isLocal matches names that RFC 6761 reserves for this machine. Browsers
+// resolve them without DNS, but not every operating system does.
+func isLocal(host string) bool { return strings.HasSuffix(host, ".localhost") }
 
 // StatusError is an HTTP error reply from the gateway.
 type StatusError struct {
