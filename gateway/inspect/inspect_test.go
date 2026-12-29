@@ -85,11 +85,27 @@ func TestWhatCannotBeCheckedIsNotKept(t *testing.T) {
 	big := append([]byte(`{"a":"`), bytes.Repeat([]byte("x"), maxBody)...)
 	for _, c := range []struct{ encoding, body string }{
 		{"", `{"password":"S3CRET"`}, {"", `{} S3CRET`}, {"br", "S3CRET"}, {"gzip", "S3CRET"}, {"", string(big) + "S3CRET"},
+		{"", strings.Repeat("[", 9000) + strings.Repeat("]", 9000)}, {"", strings.Repeat(`{"[":`, 65) + "1" + strings.Repeat("}", 65)},
 	} {
 		e, _ := capture(t, "", "", response("application/json", c.encoding, []byte(c.body)))
 		if e.Response.Body.Text != "" || e.Response.Body.Omitted == "" {
 			t.Errorf("%q: %+v", c.encoding, e.Response.Body)
 		}
+	}
+}
+
+func TestBracketsInTextAreNotNesting(t *testing.T) {
+	body := `{"a":"` + strings.Repeat(`[\"{`, 200) + `"}`
+	if e, _ := capture(t, "", "", response("application/json", "", []byte(body))); e.Response.Body.Text == "" {
+		t.Errorf("%+v", e.Response.Body)
+	}
+}
+
+func TestLongTypeIsShortened(t *testing.T) {
+	// The control plane refuses reports with longer ones.
+	e, _ := capture(t, "", "", response("application/"+strings.Repeat("a", 5000), "", []byte("x")))
+	if n := len(e.Response.Body.Type); n != 100 {
+		t.Errorf("%d characters", n)
 	}
 }
 

@@ -1,0 +1,23 @@
+# Changes to compose.yml for tests/production/smoke.py, which has neither a
+# Supabase project nor public names. Everything else is as in production.
+x-local: &local
+  DEVTUNNEL_ENV: development
+  DEVTUNNEL_AUTH_MODE: local
+
+services:
+  migrate: { environment: *local }
+  backend: { environment: *local }
+  worker:
+    environment: *local
+    # *.localhost means this machine, so the worker must share it with Nginx.
+    networks: !reset null
+    network_mode: service:nginx
+  nginx:
+    # Only this address: GitHub's runners have a service on 127.0.0.2:443, and
+    # nobody else needs to reach a test.
+    ports: !override ["127.0.0.1:80:80", "127.0.0.1:443:443"]
+    networks:
+      edge:
+      data:
+      outbound:
+      monitoring: { aliases: [worker] }

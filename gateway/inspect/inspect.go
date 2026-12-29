@@ -200,6 +200,14 @@ func (t *tee) Close() error {
 	return err
 }
 
+// shorten keeps a media type within what the control plane accepts.
+func shorten(s string) string {
+	if len(s) > 100 {
+		return s[:100]
+	}
+	return s
+}
+
 func (t *tee) describe() *Body {
 	if t == nil {
 		return nil
@@ -210,7 +218,7 @@ func (t *tee) describe() *Body {
 		return nil
 	}
 	kind, _, _ := mime.ParseMediaType(t.header.Get("Content-Type"))
-	b := &Body{Type: clean(kind), Size: t.size}
+	b := &Body{Type: shorten(clean(kind)), Size: t.size}
 	isJSON := kind == "application/json" || strings.HasSuffix(kind, "+json")
 	if !isJSON && kind != "application/x-www-form-urlencoded" {
 		b.Omitted = "only JSON and form data are kept"
@@ -229,6 +237,10 @@ func (t *tee) describe() *Body {
 	}
 	if len(t.kept) > maxBody || len(raw) > maxBody {
 		b.Omitted = "larger than 32 KB"
+		return b
+	}
+	if isJSON && tooDeep(raw) {
+		b.Omitted = "nested too deeply"
 		return b
 	}
 	if !isJSON {

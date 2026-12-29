@@ -2,9 +2,9 @@
 
 Secure remote development, collaborative debugging and network testing.
 
-**Status: phase 4 of 5.** The tunneling core, the team workspace, bug recording
-with generated tests, the network lab and request replay work. Production
-deployment is not finished. No AI services are used.
+**Status: all five phases are built.** The containers for production have been
+run and tested on one computer, but not yet on a public server or with a real
+Supabase project. No AI services are used.
 
 ## What works today
 
@@ -35,6 +35,8 @@ deployment is not finished. No AI services are used.
   share of the requests. Each ends by itself, after an hour at most.
 - Request replay: sends an inspected request again, to the same or another
   tunnel, and lists what changed in the answer.
+- Production setup for one server with Docker Compose: Nginx, TLS, monitoring
+  with Prometheus and Grafana, and tested backups.
 
 ## Run it on your computer
 
@@ -117,7 +119,13 @@ make test-backend    # Python, and backend + gateway + CLI together
 make recorder        # after changing sdk/browser-recorder
 make fuzz    # fuzz the protocol decoder
 make bench   # about 1 minute
+make test-production     # starts the production containers and uses them
+make bench-production    # measures them, about 2 minutes
 ```
+
+GitHub Actions runs all tests on every pull request, the Go part also on macOS
+and Windows, and looks for known vulnerabilities every week. Pushing a tag such
+as `v1.0.0` publishes the CLI and the container images.
 
 The tests of bug recording need Docker, and Chromium from
 `.venv/bin/python -m playwright install chromium`. To use another Chromium, put
@@ -132,6 +140,6 @@ its path in `DEVTUNNEL_TEST_CHROMIUM`.
 | `workers/` | Test generator, and the worker that runs tests in containers and replays requests |
 | `apps/dashboard/` | Next.js dashboard |
 | `scripts/dev.py` | Runs everything on one computer |
-| `tests/` | Integration, security, end-to-end and performance tests |
-| `infrastructure/nginx/` | Optional reverse proxy configuration |
+| `tests/` | Integration, security, end-to-end, performance and production tests |
+| `infrastructure/` | Production containers, Nginx, Prometheus and Grafana |
 | `docs/` | [Architecture](docs/architecture.md), [API](docs/api-reference.md), [protocol](docs/protocol.md), [threat model](docs/threat-model.md), [deployment](docs/deployment.md) |

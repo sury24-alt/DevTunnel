@@ -160,7 +160,9 @@ func (d *decoder) header() http.Header {
 	n := d.uvarint()
 	h := http.Header{}
 	for i := uint64(0); i < n && !d.bad; i++ {
-		k := d.str()
+		// The gateway's rules, such as those for cookies, look names up in
+		// this form. A hostile agent must not get around them with another.
+		k := http.CanonicalHeaderKey(d.str())
 		v := d.str()
 		if !d.bad {
 			h[k] = append(h[k], v)

@@ -12,7 +12,12 @@ import (
 	"strings"
 )
 
-const redacted = "[redacted]"
+const (
+	redacted = "[redacted]"
+	// Indenting makes text grow with the square of its depth: without a limit,
+	// 20 KB of brackets became 200 MB.
+	maxDepth = 64
+)
 
 // The same names as in sdk/browser-recorder/src/redact.ts.
 var (
@@ -81,6 +86,27 @@ func redactHeader(h http.Header) [][2]string {
 		}
 	}
 	return out
+}
+
+// tooDeep reports whether JSON is nested more deeply than maxDepth.
+func tooDeep(b []byte) bool {
+	depth, quoted := 0, false
+	for i := 0; i < len(b); i++ {
+		switch c := b[i]; {
+		case quoted && c == '\\':
+			i++
+		case c == '"':
+			quoted = !quoted
+		case quoted:
+		case c == '[' || c == '{':
+			if depth++; depth > maxDepth {
+				return true
+			}
+		case c == ']' || c == '}':
+			depth--
+		}
+	}
+	return false
 }
 
 // redactJSON returns false if b is not JSON, because then nothing in it can

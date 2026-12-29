@@ -11,13 +11,15 @@ are in `backend/tests`.
 | Application steals visitor credentials | DevTunnel's cookie and header are removed before forwarding | `TestAccessLink` |
 | Takeover of an offline tunnel's name | Custom names stay reserved for their first user | `TestSameNameElsewhere` (integration) |
 | One tunnel plants cookies in another | `Domain` removed from cookies set for the shared domain | `TestCookiesCannotSpanTunnels` |
+| Hostile agent spells `set-cookie` its own way to get past that | Names are normalised when they arrive | `TestHeaderSpellingDoesNotBypassRules` |
+| Page of a stranger's tunnel uses a visitor's access to a private one (WebSocket, POST) | `Origin` and `Sec-Fetch-Site` checked; only tunnels of the same owner may | `TestOtherTunnelsCannotUseAVisitorsAccess` |
 | Stolen API key | Stored hashed; revocation ends tunnels | `TestRevokedKeyEndsTunnel`, `TestSecretsOnDisk` |
 | Guessing keys | 256-bit secrets; limit per client address | `TestRateLimits` |
 | Agent used to reach other machines (SSRF) | Destination fixed to one localhost port | `TestRequestSmugglingIsRefused` |
 | Forged client address | Forwarding headers believed only from `--trusted-proxy` | `TestForwardingHeadersCannotBeSpoofed` |
 | Interception | TLS 1.2 or later; CLI refuses plain HTTP except to this machine | `TestOldTLSIsRefused`, `TestCLIRefusesPlainHTTP` |
 | Hostile agent exhausts gateway memory | Frame, stream and window limits; violation ends the connection | `TestViolationsEndTheSession` (protocol) |
-| Outsider reads or changes another workspace | Every handler checks membership; outsiders get 404 | `test_permissions` (22 actions × 5 kinds of user) |
+| Outsider reads or changes another workspace | Every handler checks membership; outsiders get 404 | `test_permissions` (every action × 5 kinds of user) |
 | Member exceeds their role | Same check, with a minimum role | `test_permissions`, `test_role_hierarchy` |
 | Removed member keeps access | Keys revoked for good; tunnels end at the next sync | `test_removing_a_member_ends_their_tunnel` |
 | Forwarded invitation lets a stranger in | Works once, for one e-mail address, for 7 days; stored hashed | `test_invitation` |
@@ -35,6 +37,12 @@ are in `backend/tests`.
 | Test runs without review | Runs need approval; any change cancels it | `test_a_test_runs_only_after_approval` |
 | Page under test attacks the worker or its network (SSRF) | Container without network, privileges or writable disk; private addresses refused | `test_isolation`, `test_public_addresses`, `test_where_a_test_may_connect` |
 | Endless test blocks the worker | Time limit; container is removed | `test_endless_test_is_stopped` |
+| Small request that takes huge memory to inspect | Limit on nesting; deeper JSON is not kept | `TestWhatCannotBeCheckedIsNotKept` (gateway/inspect) |
+| One team's odd request costs others theirs | Captured requests are checked one by one | `test_one_bad_capture_does_not_cost_the_others` |
+| New API route without a permission check | Every route must be in the permission matrix, and refuse callers without a token | `test_every_route_is_in_the_permission_matrix`, `test_nothing_works_without_signing_in` |
+| Metrics reveal names or addresses | Fixed labels only; separate port, not published | `TestMetricsNameNobody`, `test_metrics_name_nobody` |
+| Internal services reachable from outside | Only Nginx is published; Grafana on loopback | `tests/production/smoke.py` |
+| Known vulnerability in a dependency | govulncheck, pip-audit and npm audit, on every change and weekly | CI |
 | Someone poses as the gateway | Separate gateway token on `/internal` | `test_sync_needs_the_gateway_token` |
 | Forgotten fault looks like a real outage | Ends after an hour at most, also when the backend is down; shown on every dashboard page; audit log | `TestEndingAFault` (gateway/lab), `test_a_fault_from_start_to_stop` |
 | Fault hits another workspace | Checked when saved, and matched by workspace in the gateway | `test_a_fault_needs_an_own_tunnel`, `TestWhichFaultApplies` |
@@ -54,7 +62,9 @@ are in `backend/tests`.
 - **Supabase was tested only against a stand-in**, not a real project.
 - **A public workspace exposes private tunnels** that are routed there. Only
   admins can turn this on, after a warning.
-- **JavaScript can still set domain-wide cookies.** Before opening the service
+- **Pages behind tunnels share a site.** The gateway refuses the dangerous
+  requests between strangers' tunnels, but JavaScript can still set domain-wide
+  cookies, and simple GET requests pass. Before opening the service
   to strangers, put the tunnel domain on the
   [Public Suffix List](https://publicsuffix.org/), and keep the dashboard on a
   different domain.
@@ -63,9 +73,12 @@ are in `backend/tests`.
   the signing secret cancels all links. Links that a removed member made earlier
   keep working until they expire.
 - **The gateway operator can read traffic**, because TLS ends at the gateway.
-- **Public phishing pages.** There is no abuse reporting or scanning. Give API
+- **Public phishing pages.** There is no abuse reporting or scanning, and no
+  operator page; `docs/deployment.md` shows how to end a tunnel by hand. Give API
   keys only to people you trust.
 - **No bandwidth quota.**
 - Logs and traffic counts contain no paths, query strings or tokens. Recordings
   and inspected requests do contain paths and redacted query strings.
+- **Alerts reach nobody** until an Alertmanager is added.
+- Indirect Python dependencies are not pinned, so two builds can differ.
 - No independent security review has been done.

@@ -81,7 +81,7 @@ func (p *Proxy) recording(w http.ResponseWriter, r *http.Request, https bool, ow
 	case path == recordingAPI || strings.HasPrefix(path, recordingAPI+"/"):
 		p.recordingCall(w, r, https, owner, name)
 	default:
-		fail(w, http.StatusNotFound, "There is nothing at this path.")
+		p.fail(w, http.StatusNotFound, "There is nothing at this path.")
 	}
 	return true
 }
@@ -91,7 +91,7 @@ func (p *Proxy) recordingCall(w http.ResponseWriter, r *http.Request, https bool
 	// tunnel's page write to a recording at another.
 	if r.Method != http.MethodGet {
 		if o, err := url.Parse(r.Header.Get("Origin")); err != nil || o.Host != r.Host {
-			fail(w, http.StatusForbidden, "Recordings accept data only from their own page.")
+			p.fail(w, http.StatusForbidden, "Recordings accept data only from their own page.")
 			return
 		}
 	}
@@ -103,7 +103,7 @@ func (p *Proxy) recordingCall(w http.ResponseWriter, r *http.Request, https bool
 		}
 	}
 	if token == "" {
-		fail(w, http.StatusUnauthorized, "This recording link has expired. Ask for a new one.")
+		p.fail(w, http.StatusUnauthorized, "This recording link has expired. Ask for a new one.")
 		return
 	}
 	in := r.Clone(r.Context())
