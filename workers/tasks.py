@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
-from backend import storage
+from backend import metrics, storage
 from backend.db import engine
 from backend.models import Fault, Recording, Replay, TestCase, TestRun
 from backend.schemas.debugging import TestStep
@@ -60,6 +60,7 @@ def run_test(run_id: str) -> None:
             log.exception("run %s", run_id)
             values = {"status": "error", "message": "The worker failed. See its log."}
         took = datetime.now(UTC) - started
+        metrics.RUNS.labels(values["status"]).inc()
         db.execute(
             update(TestRun)
             .where(TestRun.id == claimed)

@@ -1,0 +1,50 @@
+# git tag v1.0.0 && git push origin v1.0.0
+#
+# Publishes the CLI for every system and the server's container images.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  cli:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version-file: go.mod }
+      - run: make release-cli VERSION="$GITHUB_REF_NAME"
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/*
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  images:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      DEVTUNNEL_VERSION: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+        env:
+          TOKEN: ${{ github.token }}
+      - name: Build and push
+        working-directory: infrastructure/docker
+        run: |
+          # compose.yml wants settings, but none of them ends up in an image.
+          ./init-env.sh devtunnel.example dashboard.example
+          docker compose build
+          docker compose push gateway backend worker dashboard test-runner

@@ -8,6 +8,7 @@ import (
 	"github.com/sury24-alt/devtunnel/gateway/connections"
 	"github.com/sury24-alt/devtunnel/gateway/inspect"
 	"github.com/sury24-alt/devtunnel/gateway/lab"
+	"github.com/sury24-alt/devtunnel/gateway/metrics"
 	"github.com/sury24-alt/devtunnel/gateway/protocol"
 	"github.com/sury24-alt/devtunnel/gateway/routing"
 )
@@ -32,16 +33,17 @@ type Link struct {
 
 	client  *Client
 	reg     *connections.Registry
+	metrics *metrics.Metrics
 	log     *slog.Logger
 	kick    chan struct{}
 	version string // of the routes; used by one goroutine at a time
 }
 
-func NewLink(c *Client, reg *connections.Registry, log *slog.Logger) *Link {
+func NewLink(c *Client, reg *connections.Registry, m *metrics.Metrics, log *slog.Logger) *Link {
 	return &Link{
 		Workspaces: &routing.Workspaces{}, Traffic: &connections.Traffic{}, Inspector: &inspect.Inspector{},
 		Lab:    &lab.Lab{},
-		client: c, reg: reg, log: log, kick: make(chan struct{}, 1),
+		client: c, reg: reg, metrics: m, log: log, kick: make(chan struct{}, 1),
 	}
 }
 
@@ -102,6 +104,7 @@ func (l *Link) sync(ctx context.Context, tunnels []*connections.Tunnel) error {
 		})
 	}
 	out, err := l.client.sync(ctx, in)
+	l.metrics.Sync(err)
 	if err != nil {
 		l.Traffic.Return(in.Traffic)
 		l.Lab.Expire()

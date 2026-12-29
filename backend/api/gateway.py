@@ -1,5 +1,8 @@
 """The gateway reports here every 2 seconds, and is told what to change."""
 
+import json
+import logging
+import re
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
@@ -11,7 +14,7 @@ from backend import cache
 from backend.api.deps import Db, from_gateway
 from backend.models import ServiceRoute, Tunnel, Workspace
 from backend.schemas import GatewayRoute, GatewayWorkspace, SyncIn, SyncOut
-from backend.schemas.debugging import CapturedRequests
+from backend.schemas.debugging import CapturedRequest, CapturedRequests
 from backend.services import faults, metrics, requests
 from backend.services.access import active_keys
 from backend.services.tunnels import forget_unused
@@ -20,7 +23,10 @@ from workers.app import app as queue
 router = APIRouter(prefix="/internal/v1", dependencies=[Depends(from_gateway)], include_in_schema=False)
 
 
-LIVE_FIELDS = {"key_id", "public", "agent_version", "connected_at"}
+log = logging.getLogger(__name__)
+
+# In JSON, unless the backslash is itself escaped.
+NUL = re.compile(r"(?<!\\)(?:\\\\)*\\u0000")
 
 
 @router.post("/sync")
@@ -87,7 +93,18 @@ def sync(body: SyncIn, db: Db) -> SyncOut:
 
 @router.post("/requests", status_code=204)
 def captured(body: CapturedRequests, db: Db) -> None:
-    requests.store(db, body.requests)
+    good, bad = [], 0
+    for r in body.requests:
+        try:
+            # What PostgreSQL cannot store is refused here, not halfway.
+            if NUL.search(json.dumps(r)):
+                raise ValueError
+            good.append(CapturedRequest.model_validate(r))
+        except ValueError:
+            bad += 1
+    if bad:
+        log.warning("%d captured requests were not valid and are lost", bad)
+    requests.store(db, good)
     db.commit()
 
 

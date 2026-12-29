@@ -145,7 +145,9 @@ MATRIX = [
     ("DELETE", "/replay/{replay}", None, DEVELOPER),
     ("GET", "/workspaces/{ws}/invites", None, ADMIN),
     ("POST", "/workspaces/{ws}/invites", {"email": "n@example.com", "role": "viewer"}, ADMIN),
+    ("DELETE", "/workspaces/{ws}/invites/{invite}", None, ADMIN),
     ("PATCH", "/workspaces/{ws}", {"public": True}, ADMIN),
+    ("PATCH", "/workspaces/{ws}/members/{ann}", {"role": "viewer"}, OWNER),
     ("DELETE", "/workspaces/{ws}/members/{ann}", None, OWNER),
     ("DELETE", "/workspaces/{ws}", None, OWNER),
 ]
@@ -171,6 +173,8 @@ def test_permissions(world: World, method, path, body, needs, who):
         ids |= debugging_data(world, ann, ws, tunnel)
         ids["replay"] = ann.post("/replay", {"request_id": ids["request"]}, 202)["id"]
     ids["fault"] = ann.post("/faults", {"workspace_id": ws["id"], "fault": {"kind": "reset"}})["id"]
+    invite = {"email": "guest@example.com", "role": "viewer"}
+    ids["invite"] = ann.post(f"/workspaces/{ws['id']}/invites", invite)["id"]
 
     def fill(v):
         return v.format(**ids) if isinstance(v, str) else v

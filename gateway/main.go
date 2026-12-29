@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sury24-alt/devtunnel/gateway/controlplane"
+	"github.com/sury24-alt/devtunnel/gateway/metrics"
 	"github.com/sury24-alt/devtunnel/gateway/routing"
 	"github.com/sury24-alt/devtunnel/gateway/security"
 	"github.com/sury24-alt/devtunnel/gateway/server"
@@ -39,10 +40,10 @@ func main() {
 
 func serveCmd(dir *string) *cobra.Command {
 	var (
-		cfg                                     server.Config
-		listen, certFile, keyFile, redirectAddr string
-		devTLS, plainHTTP                       bool
-		trusted                                 []string
+		cfg                                                  server.Config
+		listen, certFile, keyFile, redirectAddr, metricsAddr string
+		devTLS, plainHTTP                                    bool
+		trusted                                              []string
 	)
 	var controlURL, gatewayID string
 	host, _ := os.Hostname()
@@ -55,6 +56,7 @@ func serveCmd(dir *string) *cobra.Command {
 	f.BoolVar(&devTLS, "dev-tls", false, "create and use a local development CA")
 	f.BoolVar(&plainHTTP, "behind-tls-proxy", false, "speak plain HTTP because a reverse proxy such as Nginx terminates TLS")
 	f.StringVar(&redirectAddr, "http-redirect", "", "also listen here and redirect HTTP to HTTPS, e.g. :80")
+	f.StringVar(&metricsAddr, "metrics-listen", "", "also serve Prometheus metrics here, e.g. 127.0.0.1:9100; keep it off the internet")
 	f.StringSliceVar(&trusted, "trusted-proxy", nil, "CIDR whose X-Forwarded-* headers are believed (repeatable)")
 	f.StringVar(&cfg.Region, "region", "", "region name shown to agents")
 	f.IntVar(&cfg.MaxTunnelsPerUser, "max-tunnels-per-user", 10, "connected tunnels per user, or per workspace with a control plane")
@@ -100,6 +102,9 @@ func serveCmd(dir *string) *cobra.Command {
 		if cfg.Signer, err = security.NewSigner(secret); err != nil {
 			return err
 		}
+		if metricsAddr != "" {
+			cfg.Metrics = metrics.New()
+		}
 		srv, err := server.New(cfg)
 		if err != nil {
 			return err
@@ -142,6 +147,17 @@ func serveCmd(dir *string) *cobra.Command {
 			rs := &http.Server{Handler: srv.RedirectHandler(), ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
 			defer rs.Close()
 			go rs.Serve(rln)
+		}
+		if metricsAddr != "" {
+			mln, err := net.Listen("tcp", metricsAddr)
+			if err != nil {
+				return err
+			}
+			mux := http.NewServeMux()
+			mux.Handle("GET /metrics", cfg.Metrics.Handler())
+			ms := &http.Server{Handler: mux, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
+			defer ms.Close()
+			go ms.Serve(mln)
 		}
 		log.Info("gateway listening", "address", ln.Addr().String(), "public_url", cfg.PublicURL, "tls", tlsCfg != nil)
 		return srv.Serve(ctx, ln, tlsCfg)
