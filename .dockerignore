@@ -1,0 +1,15 @@
+# Only what the images need. In particular never .env.
+*
+!agent
+!gateway
+!go.mod
+!go.sum
+!backend
+!workers
+!apps/dashboard
+backend/tests
+**/.env*
+**/node_modules
+**/.next
+**/__pycache__
+**/.*_cache

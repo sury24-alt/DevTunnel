@@ -36,7 +36,9 @@ def test_every_route_is_in_the_permission_matrix():
     """Fails when somebody adds a route and forgets to say who may use it."""
     checked = [(m, p.split("?")[0]) for m, p, _, _ in MATRIX]
     missing = {
-        (m, p) for m, p in routes() - WITHOUT_A_WORKSPACE if not any(m == cm and _same_shape(p, cp) for cm, cp in checked)
+        (m, p)
+        for m, p in routes() - WITHOUT_A_WORKSPACE
+        if not any(m == cm and _same_shape(p, cp) for cm, cp in checked)
     }
     assert missing == set()
 

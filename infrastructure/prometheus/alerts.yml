@@ -1,0 +1,55 @@
+# Errors of developers' applications are normal here, so nothing alerts on
+# them. These are about DevTunnel itself.
+groups:
+  - name: devtunnel
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.job }} does not answer"
+
+      - alert: ControlPlaneUnreachable
+        expr: time() - devtunnel_gateway_control_plane_last_sync_timestamp_seconds > 30
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "The gateway cannot reach the backend: new tunnels are refused and revocations wait"
+
+      - alert: ApiErrors
+        expr: |
+          sum(rate(devtunnel_api_request_seconds_count{status=~"5.."}[5m]))
+            / sum(rate(devtunnel_api_request_seconds_count[5m])) > 0.02
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of API requests fail"
+
+      - alert: ApiSlow
+        expr: histogram_quantile(0.95, sum by (le) (rate(devtunnel_api_request_seconds_bucket[5m]))) > 1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "The API's P95 is {{ $value | humanizeDuration }}"
+
+      - alert: JobsWait
+        expr: devtunnel_queue_jobs > 10
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} test runs and replays wait for the worker"
+
+      - alert: JobsFail
+        expr: increase(devtunnel_worker_task_failures_total[15m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "The worker's {{ $labels.task }} job failed unexpectedly; see its log"
+
+      - alert: GatewayMemoryHigh
+        # compose.yml ends the gateway at 1 GB, and every tunnel with it.
+        expr: process_resident_memory_bytes{job="gateway"} > 750e6
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "The gateway uses {{ $value | humanize1024 }}B of its 1 GB"

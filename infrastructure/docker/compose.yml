@@ -1,0 +1,272 @@
+# All of DevTunnel on one server. See docs/deployment.md.
+#
+#   visitors, agents ──> nginx ──> gateway ──> backend ──> postgres, redis, storage
+#   dashboard users ───> nginx ──> dashboard ────┘             │
+#                                                worker ───────┘
+#
+# Only nginx is reachable from outside. Grafana listens on the server's own
+# loopback address.
+name: devtunnel-production
+
+x-service: &service
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "5" }
+
+# For containers that need neither a writable disk nor any privilege.
+x-locked: &locked
+  <<: *service
+  read_only: true
+  cap_drop: [ALL]
+  tmpfs: [/tmp]
+
+x-backend-env: &backend-env
+  DEVTUNNEL_ENV: production
+  DEVTUNNEL_AUTH_MODE: supabase
+  DEVTUNNEL_SUPABASE_URL: ${SUPABASE_URL?set it in .env}
+  DEVTUNNEL_SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY?set it in .env}
+  DEVTUNNEL_SIGNING_SECRET: ${SIGNING_SECRET:?run init-env.sh}
+  DEVTUNNEL_GATEWAY_TOKEN: ${GATEWAY_TOKEN:?run init-env.sh}
+  DEVTUNNEL_DATABASE_URL: postgresql+psycopg://devtunnel:${POSTGRES_PASSWORD:?run init-env.sh}@postgres/devtunnel
+  DEVTUNNEL_REDIS_URL: redis://redis/0
+  DEVTUNNEL_S3_ENDPOINT: http://storage:8333
+  DEVTUNNEL_S3_SECRET_KEY: ${S3_SECRET_KEY:?run init-env.sh}
+  DEVTUNNEL_PUBLIC_URL: https://${TUNNEL_DOMAIN:?run init-env.sh}
+  DEVTUNNEL_DASHBOARD_URL: https://${DASHBOARD_DOMAIN:?run init-env.sh}
+
+services:
+  nginx:
+    <<: *service
+    image: nginx:1.30-alpine
+    ports: ["80:80", "443:443"]
+    environment:
+      TUNNEL_DOMAIN: ${TUNNEL_DOMAIN}
+      DASHBOARD_DOMAIN: ${DASHBOARD_DOMAIN}
+    volumes:
+      - ../nginx/production.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ${LETSENCRYPT_DIR:-/etc/letsencrypt}:/etc/letsencrypt:ro
+    networks: [edge]
+    depends_on:
+      gateway: { condition: service_healthy }
+      dashboard: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "443"]
+      interval: 10s
+      start_interval: 1s
+      start_period: 20s
+
+  gateway:
+    <<: *locked
+    image: ghcr.io/sury24-alt/devtunnel-gateway:${DEVTUNNEL_VERSION:-local}
+    build: { context: ../.., dockerfile: infrastructure/docker/gateway.Dockerfile }
+    command:
+      - serve
+      - --listen=0.0.0.0:8080
+      - --behind-tls-proxy
+      - --trusted-proxy=172.30.40.0/24
+      - --public-url=https://${TUNNEL_DOMAIN}
+      - --control-plane-url=http://backend:8000
+      - --gateway-id=gateway
+      - --metrics-listen=:9100
+      - --data-dir=/tmp/gateway
+      - --region=${REGION:-}
+    environment:
+      DEVTUNNEL_SIGNING_SECRET: ${SIGNING_SECRET}
+      DEVTUNNEL_GATEWAY_TOKEN: ${GATEWAY_TOKEN}
+    networks: [edge, api, monitoring]
+    depends_on:
+      backend: { condition: service_healthy }
+    # Running requests get 10 seconds to finish.
+    stop_grace_period: 20s
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "--header=Host: ${TUNNEL_DOMAIN}", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      start_interval: 1s
+      start_period: 20s
+
+  dashboard:
+    <<: *locked
+    image: ghcr.io/sury24-alt/devtunnel-dashboard:${DEVTUNNEL_VERSION:-local}
+    build: { context: ../.., dockerfile: infrastructure/docker/dashboard.Dockerfile }
+    environment:
+      DEVTUNNEL_API_URL: http://backend:8000
+      DEVTUNNEL_DASHBOARD_URL: https://${DASHBOARD_DOMAIN}
+    networks: [edge, api]
+    depends_on:
+      backend: { condition: service_healthy }
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/login').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 15s
+      start_interval: 1s
+      start_period: 20s
+
+  migrate:
+    <<: *locked
+    image: ghcr.io/sury24-alt/devtunnel-backend:${DEVTUNNEL_VERSION:-local}
+    build: &backend-build { context: ../.., dockerfile: infrastructure/docker/backend.Dockerfile, target: backend }
+    command: ["alembic", "-c", "backend/alembic.ini", "upgrade", "head"]
+    restart: "no"
+    environment: *backend-env
+    networks: [data]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  backend:
+    <<: *locked
+    image: ghcr.io/sury24-alt/devtunnel-backend:${DEVTUNNEL_VERSION:-local}
+    build: *backend-build
+    environment:
+      <<: *backend-env
+      DEVTUNNEL_METRICS_LISTEN: ":9101"
+      # The gateway and the dashboard pass the visitor's address on.
+      FORWARDED_ALLOW_IPS: 172.30.41.0/24
+    # "outbound" is for Supabase.
+    networks: [api, data, outbound, monitoring]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      storage: { condition: service_healthy }
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/healthz', timeout=4)"]
+      interval: 15s
+      start_interval: 1s
+      start_period: 30s
+
+  worker:
+    <<: *locked
+    image: ghcr.io/sury24-alt/devtunnel-worker:${DEVTUNNEL_VERSION:-local}
+    build: { context: ../.., dockerfile: infrastructure/docker/backend.Dockerfile, target: worker }
+    environment:
+      <<: *backend-env
+      DEVTUNNEL_METRICS_LISTEN: ":9102"
+      DEVTUNNEL_RUNNER_IMAGE: ghcr.io/sury24-alt/devtunnel-test-runner:${DEVTUNNEL_VERSION:-local}
+      HOME: /tmp
+    # Whoever controls this socket controls the server. The worker needs it to
+    # start test containers; the tests themselves never see it.
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    group_add: ["${DOCKER_GID:?run init-env.sh}"]
+    networks: [data, outbound, monitoring]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      test-runner: { condition: service_completed_successfully }
+    # A test may run for 3 minutes.
+    stop_grace_period: 200s
+    mem_limit: 768m
+    healthcheck:
+      # Answers once the worker is connected to the queue.
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:9102/metrics', timeout=4)"]
+      interval: 15s
+      start_interval: 1s
+      start_period: 30s
+
+  # Only makes sure that the image exists. The worker starts it for each test.
+  test-runner:
+    image: ghcr.io/sury24-alt/devtunnel-test-runner:${DEVTUNNEL_VERSION:-local}
+    build: ../../workers/test_runner/container
+    entrypoint: ["true"]
+    network_mode: none
+
+  postgres:
+    <<: *service
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: devtunnel
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: devtunnel
+    volumes: ["postgres:/var/lib/postgresql/data"]
+    networks: [data]
+    shm_size: 128m
+    stop_grace_period: 60s
+    healthcheck:
+      # Over TCP: during its first start, it answers only on its socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U devtunnel"]
+      interval: 10s
+      start_interval: 1s
+      start_period: 30s
+
+  redis:
+    <<: *locked
+    image: redis:8-alpine
+    user: redis
+    # Nothing in Redis needs to survive a restart.
+    command: ["redis-server", "--save", "", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-ttl"]
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      start_interval: 1s
+      start_period: 20s
+
+  storage:
+    <<: *service
+    image: chrislusf/seaweedfs:4.59
+    command: ["mini", "-dir=/data", "-bucket=devtunnel", "-admin.ui=false", "-webdav=false"]
+    environment:
+      AWS_ACCESS_KEY_ID: devtunnel
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+    volumes: ["storage:/data"]
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8333/healthz"]
+      interval: 10s
+      start_interval: 1s
+      start_period: 30s
+
+  prometheus:
+    <<: *locked
+    profiles: [monitoring]
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --storage.tsdb.retention.size=2GB
+    volumes:
+      - ../prometheus:/etc/prometheus:ro
+      - prometheus:/prometheus
+    networks: [monitoring]
+    mem_limit: 512m
+
+  grafana:
+    <<: *locked
+    profiles: [monitoring]
+    image: grafana/grafana:13.4.1
+    # Only from the server itself: ssh -L 3000:127.0.0.1:3000 SERVER
+    ports: ["127.0.0.1:3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/devtunnel.json
+    volumes:
+      - ../grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+    networks: [monitoring]
+    mem_limit: 512m
+
+networks:
+  edge:
+    ipam: { config: [{ subnet: 172.30.40.0/24 }] }
+  api:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.41.0/24 }] }
+  data:
+    internal: true
+  outbound:
+  monitoring:
+
+volumes:
+  postgres:
+  storage:
+  prometheus:
+  grafana:
