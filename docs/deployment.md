@@ -87,7 +87,7 @@ devtunnel-gateway serve ... --control-plane-url http://127.0.0.1:8000
 cd apps/dashboard && npm ci && npm run build && npm start
 ```
 
-The worker needs access to Docker, and builds the browser image on its first
+The worker must reach the public URL, to replay requests and run tests. It needs access to Docker, and builds the browser image on its first
 run. Each running test may use 2 GB of memory and 2 CPUs.
 
 Keep the backend off the internet: only the gateway and the dashboard talk to

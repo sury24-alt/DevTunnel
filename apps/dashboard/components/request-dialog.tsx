@@ -1,21 +1,27 @@
 "use client";
 
+import { RotateCw } from "lucide-react";
+import Link from "next/link";
 import useSWR from "swr";
 import { Loaded } from "@/components/page";
+import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { useWorkspace } from "@/hooks/use-workspace";
 import { get, type HttpMessage, type RequestDetail, type RequestSummary } from "@/lib/api";
+import { FAULTS } from "@/lib/faults";
 import { cn, dateTime } from "@/lib/utils";
 
 export function HttpStatus({ status }: { status: number }) {
   return (
     <span className={cn("tabular-nums", (status >= 500 || status === 0) && "font-medium text-destructive", status >= 400 && status < 500 && "text-warning")}>
-      {status || "Cancelled"}
+      {status || "No answer"}
     </span>
   );
 }
 
 /** One captured request, with what the gateway kept of it. */
 export function RequestDialog({ request, onClose }: { request: RequestSummary; onClose: () => void }) {
+  const w = useWorkspace();
   const { data, error, mutate } = useSWR<RequestDetail>(`/requests/${request.id}`, get, { revalidateOnFocus: false });
   return (
     <Dialog
@@ -32,6 +38,14 @@ export function RequestDialog({ request, onClose }: { request: RequestSummary; o
       <Loaded data={data} error={error} retry={() => mutate()}>
         {(r) => (
           <div className="grid min-w-0 gap-6">
+            {r.fault && <p className="text-warning">The network lab disturbed this request: {FAULTS[r.fault].label.toLowerCase()}.</p>}
+            {r.status !== 101 && (
+              <Button asChild variant="outline" className="justify-self-start">
+                <Link href={`/w/${w.slug}/replays/new?request=${r.id}`}>
+                  <RotateCw /> Send again
+                </Link>
+              </Button>
+            )}
             {r.path.includes("?") && (
               <Section title="Query">
                 <Code text={r.path.slice(r.path.indexOf("?") + 1).replaceAll("&", "\n")} />
@@ -59,7 +73,7 @@ const Code = ({ text }: { text: string }) => (
   <pre className="max-h-80 overflow-auto rounded-md bg-muted p-3 font-mono text-[13px] break-words whitespace-pre-wrap">{text}</pre>
 );
 
-function Message({ title, message: { headers, body } }: { title: string; message: HttpMessage }) {
+export function Message({ title, message: { headers, body } }: { title: string; message: HttpMessage }) {
   return (
     <Section title={title}>
       {body?.text && <Code text={body.text} />}
