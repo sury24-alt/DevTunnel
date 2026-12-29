@@ -16,6 +16,6 @@ export function useWorkspace(): Workspace {
 export const useWorkspaces = () => useSWR<Workspace[]>("/workspaces", get);
 
 /** A list that belongs to the current workspace. */
-export function useList<T>(kind: "tunnels" | "routes" | "api-keys", refreshInterval = 0) {
+export function useList<T>(kind: "tunnels" | "routes" | "api-keys" | "recordings" | "tests", refreshInterval = 0) {
   return useSWR<T[]>(`/${kind}?workspace_id=${useWorkspace().id}`, get, { refreshInterval });
 }
