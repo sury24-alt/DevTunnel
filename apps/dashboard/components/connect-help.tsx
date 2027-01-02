@@ -13,7 +13,7 @@ export function useGatewayUrl(): string {
 export function ConnectHelp({ name = "web" }: { name?: string }) {
   const w = useWorkspace();
   return (
-    <ol className="grid w-full list-decimal gap-4 pl-5 marker:text-muted-foreground">
+    <ol className="grid w-full list-decimal gap-4 pl-5 marker:text-muted-foreground grid-cols-1">
       <li>
         <p className="mb-1.5">
           Sign the CLI in with a key from{" "}
