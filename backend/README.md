@@ -5,10 +5,16 @@ FastAPI, SQLAlchemy, PostgreSQL, Redis and S3 storage. The test worker in
 repository root runs it together with everything else.
 
 ```sh
-.venv/bin/python -m pip install -r backend/requirements-dev.txt
+.venv-linux/bin/python -m pip install -r backend/requirements-dev.txt
 make test-backend
-.venv/bin/python -m alembic -c backend/alembic.ini revision --autogenerate -m "what changed"
+.venv-linux/bin/python -m alembic -c backend/alembic.ini revision --autogenerate -m "what changed"
 ```
+
+`scripts/dev.py` always uses a deterministic per-platform virtualenv
+(`.venv-win32`, `.venv-linux`, or `.venv-darwin`). Any legacy `.venv/` is left
+untouched with no automatic migration or deletion. `make test-backend` selects
+the matching platform virtualenv and interpreter (`bin/python` on Linux/macOS,
+`Scripts/python.exe` on Windows; override with `VENV=...` or `PYTHON=...`).
 
 Tests need PostgreSQL, Redis and the storage from `docker-compose.yml`; those of
 bug recording also need Docker and Chromium. They create databases that end in `_test`, one

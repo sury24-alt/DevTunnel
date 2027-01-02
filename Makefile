@@ -1,6 +1,14 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/sury24-alt/devtunnel/agent/cmd.Version=$(VERSION)
 SYSTEMS := linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64
+UNAME_S := $(shell uname -s 2>/dev/null)
+ifeq ($(filter Darwin Linux,$(UNAME_S)),)
+VENV ?= .venv-win32
+PYTHON ?= $(VENV)/Scripts/python.exe
+else
+VENV ?= $(if $(filter Darwin,$(UNAME_S)),.venv-darwin,.venv-linux)
+PYTHON ?= $(VENV)/bin/python
+endif
 
 .PHONY: dev recorder build release-cli test test-backend test-production fuzz bench bench-production
 dev:
@@ -29,15 +37,15 @@ test:
 	go test -count=1 -race ./...
 
 # Needs PostgreSQL and Redis, for example from `docker compose up -d`, and
-# `.venv/bin/python -m pip install -r backend/requirements-dev.txt`.
+# `$(PYTHON) -m pip install -r backend/requirements-dev.txt`.
 test-backend:
-	cd backend && ../.venv/bin/python -m pytest
+	cd backend && "$(abspath $(PYTHON))" -m pytest
 
 # Starts the production containers here and uses them. Needs ports 80, 443 and
 # 3000, and the packages of test-backend.
 test-production:
 	go build -o bin/devtunnel ./agent
-	.venv/bin/python tests/production/smoke.py
+	"$(PYTHON)" tests/production/smoke.py
 
 fuzz:
 	go test ./gateway/protocol -run '^$$' -fuzz FuzzDecode -fuzztime 30s
@@ -46,4 +54,4 @@ bench: build
 	go run ./tests/performance
 
 bench-production: build
-	.venv/bin/python tests/production/smoke.py --bench
+	"$(PYTHON)" tests/production/smoke.py --bench

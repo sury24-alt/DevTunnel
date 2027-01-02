@@ -47,15 +47,15 @@ jobs:
         with: { python-version: "3.13", cache: pip, cache-dependency-path: backend/requirements*.txt }
       - name: Install
         run: |
-          python -m venv .venv
-          .venv/bin/python -m pip install --quiet -r backend/requirements-dev.txt
-          .venv/bin/python -m playwright install --with-deps chromium
+          python -m venv .venv-linux
+          .venv-linux/bin/python -m pip install --quiet -r backend/requirements-dev.txt
+          .venv-linux/bin/python -m playwright install --with-deps chromium
       - name: Lint and type check
         working-directory: backend
         run: |
-          ../.venv/bin/ruff check . ../workers ../tests/production
-          ../.venv/bin/ruff format --check . ../workers ../tests/production
-          ../.venv/bin/mypy . ../workers
+          ../.venv-linux/bin/ruff check . ../workers ../tests/production
+          ../.venv-linux/bin/ruff format --check . ../workers ../tests/production
+          ../.venv-linux/bin/mypy . ../workers
       - run: docker compose up --detach --wait --quiet-pull
       - run: make test-backend
 

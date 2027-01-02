@@ -22,9 +22,28 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = os.name == "nt"
-VENV = ROOT / ".venv"
-PYTHON = VENV / ("Scripts/python.exe" if WINDOWS else "bin/python")
+def venv_name(platform: str = sys.platform) -> str:
+    """Deterministic per-platform venv name; legacy .venv is never touched."""
+    if platform == "win32":
+        return ".venv-win32"
+    if platform == "darwin":
+        return ".venv-darwin"
+    if platform.startswith("linux"):
+        return ".venv-linux"
+    return f".venv-{platform}"
+
+
+def venv_python(venv_dir: Path, windows: bool = WINDOWS) -> Path:
+    return venv_dir / ("Scripts/python.exe" if windows else "bin/python")
+
+
+def select_venv(root: Path, platform: str = sys.platform) -> Path:
+    return root / venv_name(platform)
+
+
+VENV = select_venv(ROOT)
 EXE = ".exe" if WINDOWS else ""
+PYTHON = venv_python(VENV)
 
 
 def run(*command: object, cwd: Path = ROOT, env: dict[str, str] | None = None) -> None:
@@ -55,40 +74,54 @@ def newer(source: Path, stamp: Path) -> bool:
     return not stamp.exists() or source.stat().st_mtime > stamp.stat().st_mtime
 
 
-def prepare(env: dict[str, str], docker: bool) -> None:
+def prepare(
+    env: dict[str, str],
+    docker: bool,
+    root: Path | None = None,
+    windows: bool | None = None,
+    platform: str | None = None,
+) -> None:
+    base = ROOT if root is None else root
+    plat = sys.platform if platform is None else platform
+    is_windows = (plat == "win32") if windows is None else windows
+    exe = ".exe" if is_windows else ""
+    venv_dir = select_venv(base, plat)
+    python = venv_python(venv_dir, is_windows)
+
     needed = ["go", "npm"] + (["docker"] if docker else [])
     if missing := [t for t in needed if not shutil.which(t)]:
         sys.exit(f"Please install: {', '.join(missing)}")
     if sys.version_info < (3, 12):
         sys.exit("Please use Python 3.12 or later")
     if docker:
-        run("docker", "compose", "up", "--detach", "--wait")
+        run("docker", "compose", "up", "--detach", "--wait", cwd=base)
 
-    requirements, stamp = ROOT / "backend/requirements.txt", VENV / ".requirements-installed"
-    if not PYTHON.exists():
-        print("> creating .venv")
-        venv.create(VENV, with_pip=True)
+    requirements, stamp = base / "backend/requirements.txt", python.parent / ".requirements-installed"
+    if not python.exists():
+        print(f"> creating {venv_dir.name}")
+        venv.create(venv_dir, with_pip=True)
     if newer(requirements, stamp):
-        run(PYTHON, "-m", "pip", "install", "--quiet", "--requirement", requirements)
+        run(python, "-m", "pip", "install", "--quiet", "--requirement", requirements, cwd=base)
         stamp.touch()
-    run(PYTHON, "-m", "alembic", "-c", "backend/alembic.ini", "upgrade", "head", env=env)
+    run(python, "-m", "alembic", "-c", "backend/alembic.ini", "upgrade", "head", cwd=base, env=env)
 
-    (ROOT / "bin").mkdir(exist_ok=True)
-    run("go", "build", "-o", f"bin/devtunnel{EXE}", "./agent")
-    run("go", "build", "-o", f"bin/devtunnel-gateway{EXE}", "./gateway")
+    (base / "bin").mkdir(exist_ok=True)
+    run("go", "build", "-o", f"bin/devtunnel{exe}", "./agent", cwd=base)
+    run("go", "build", "-o", f"bin/devtunnel-gateway{exe}", "./gateway", cwd=base)
 
-    dashboard = ROOT / "apps/dashboard"
+    dashboard = base / "apps/dashboard"
     if newer(dashboard / "package-lock.json", dashboard / "node_modules/.package-lock.json"):
         run(shutil.which("npm"), "ci", cwd=dashboard)
 
 
 def serve(env: dict[str, str]) -> int:
+    python = venv_python(select_venv(ROOT))
     gateway, site, api = (
         urlsplit(env[f"DEVTUNNEL_{k}_URL"]) for k in ("PUBLIC", "DASHBOARD", "API")
     )
     next_cli = ROOT / "apps/dashboard/node_modules/next/dist/bin/next"
     commands = {
-        "backend": ([PYTHON, "-m", "uvicorn", "backend.main:app", "--port", api.port, "--no-access-log"], ROOT),
+        "backend": ([python, "-m", "uvicorn", "backend.main:app", "--port", api.port, "--no-access-log"], ROOT),
         "gateway": (
             [ROOT / f"bin/devtunnel-gateway{EXE}", "serve", "--listen", f"127.0.0.1:{gateway.port}",
              "--public-url", gateway.geturl(), "--control-plane-url", api.geturl(), "--region", "Local"],
@@ -96,7 +129,7 @@ def serve(env: dict[str, str]) -> int:
         ),
         # Threads work on every system; the browsers run in containers anyway.
         "worker": (
-            [PYTHON, "-m", "celery", "-A", "workers.app", "--quiet", "worker", "--pool", "threads", "--concurrency", "2",
+            [python, "-m", "celery", "-A", "workers.app", "--quiet", "worker", "--pool", "threads", "--concurrency", "2",
              "--loglevel", "warning"],
             ROOT,
         ),

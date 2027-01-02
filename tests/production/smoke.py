@@ -2,7 +2,7 @@
 team would. Run from the repository root:
 
     go build -o bin/devtunnel ./agent
-    .venv/bin/python tests/production/smoke.py
+    .venv-linux/bin/python tests/production/smoke.py
 
 It needs Docker and ports 80, 443 and 3000. All its containers and data are
 removed at the end; --keep leaves them running."""

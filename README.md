@@ -175,7 +175,7 @@ request. All numbers and the method: [docs/benchmarks.md](docs/benchmarks.md).
 
 ```sh
 make test    # Go: vet and all tests, with the race detector
-.venv/bin/python -m pip install -r backend/requirements-dev.txt
+.venv-linux/bin/python -m pip install -r backend/requirements-dev.txt
 make test-backend    # Python, and backend + gateway + CLI together
 make recorder        # after changing sdk/browser-recorder
 make fuzz    # fuzz the protocol decoder
@@ -184,12 +184,18 @@ make test-production     # starts the production containers and uses them
 make bench-production    # measures them, about 2 minutes
 ```
 
+`scripts/dev.py` always uses a deterministic per-platform virtualenv
+(`.venv-win32`, `.venv-linux`, or `.venv-darwin`). Any legacy `.venv/` is left
+untouched with no automatic migration or deletion. `make test-backend` selects
+the matching platform virtualenv and interpreter (`bin/python` on Linux/macOS,
+`Scripts/python.exe` on Windows; override with `VENV=...` or `PYTHON=...`).
+
 GitHub Actions runs all tests on every pull request, the Go part also on macOS
 and Windows, and looks for known vulnerabilities every week. Pushing a tag such
 as `v1.0.0` publishes the CLI and the container images.
 
 The tests of bug recording need Docker, and Chromium from
-`.venv/bin/python -m playwright install chromium`. To use another Chromium, put
+`.venv-linux/bin/python -m playwright install chromium`. To use another Chromium, put
 its path in `DEVTUNNEL_TEST_CHROMIUM`.
 
 | Path | Contents |
