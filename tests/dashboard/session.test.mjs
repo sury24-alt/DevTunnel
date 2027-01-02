@@ -64,6 +64,7 @@ test("Vercel production rejects insecure API URLs and handles invalid settings",
 test("session routes validate backend replies and keep tokens in cookies", async t => {
   const session = { access_token: "access", refresh_token: "refresh", expires_in: 3600 };
   const api = createServer((req, res) => {
+    if (req.headers["x-devtunnel-dashboard-token"] !== "test-proxy-key") return res.writeHead(403).end();
     if (req.url === "/api/v1/auth/signup") return res.end('{"session":null}');
     if (req.url === "/api/v1/auth/login") return res.end(JSON.stringify(session));
     if (req.url === "/api/v1/me" && req.headers.authorization === "Bearer access") return res.end('{"id":"ok"}');
@@ -72,6 +73,7 @@ test("session routes validate backend replies and keep tokens in cookies", async
   const port = await listen(api);
   t.after(() => api.close());
   const url = await dashboard(t, {
+    DEVTUNNEL_API_TOKEN: "test-proxy-key",
     DEVTUNNEL_DASHBOARD_URL: origin, DEVTUNNEL_API_URL: `http://127.0.0.1:${port}/api/v1/`,
   });
   assert.equal((await signIn(url, "{")).status, 400);

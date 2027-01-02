@@ -1,0 +1,15 @@
+# The third argument to init-env.sh selects this overlay via COMPOSE_FILE.
+# Only Nginx's second virtual host changes. Invitations still point to Vercel.
+services:
+  dashboard:
+    profiles: [self-hosted-dashboard]
+  nginx:
+    depends_on: !override
+      gateway: { condition: service_healthy }
+      backend: { condition: service_healthy }
+    networks: [edge, api]
+    environment:
+      DASHBOARD_DOMAIN: ${API_DOMAIN:?set API_DOMAIN in .env}
+      DEVTUNNEL_API_TOKEN: ${DEVTUNNEL_API_TOKEN:?set the proxy token in .env}
+    volumes:
+      - ../nginx/vercel-api.inc.template:/etc/nginx/templates/dashboard.inc.template:ro

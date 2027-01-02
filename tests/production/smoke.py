@@ -36,6 +36,7 @@ from cryptography.x509.oid import NameOID
 ROOT = Path(__file__).resolve().parents[2]
 DOCKER = ROOT / "infrastructure/docker"
 TUNNELS, DASHBOARD = "devtunnel.localhost", "dashboard.localhost"
+API = "api.localhost"
 PROJECT = "devtunnel-smoke"
 
 
@@ -88,7 +89,7 @@ def certificates(out: Path) -> Path:
     ca_key = ec.generate_private_key(ec.SECP256R1())
     ca = out / "ca.pem"
     ca.write_bytes(build("smoke test CA", ca_key, "smoke test CA", ca_key, True))
-    for domain in (TUNNELS, DASHBOARD):
+    for domain in (TUNNELS, DASHBOARD, API):
         key = ec.generate_private_key(ec.SECP256R1())
         d = out / "live" / domain
         d.mkdir(parents=True)
@@ -147,20 +148,23 @@ def raw_status(ca: Path, host: str, path: str, token: str) -> bytes:
 
 
 @contextlib.contextmanager
-def stack(keep: bool, build: bool) -> Iterator[tuple[Path, Callable[..., str]]]:
+def stack(keep: bool, build: bool, *, vercel: bool = False) -> Iterator[tuple[Path, Callable[..., str]]]:
     # Below the home directory, because some Docker installations share only that.
     tmp = Path(tempfile.mkdtemp(prefix=".devtunnel-smoke-", dir=Path.home()))
     ca = certificates(tmp)
     # init-env.sh writes next to itself, so run a copy of it.
     for f in ("init-env.sh", ".env.example"):
         shutil.copy(DOCKER / f, tmp)
-    subprocess.run([tmp / "init-env.sh", TUNNELS, DASHBOARD], check=True, stdout=subprocess.DEVNULL)
+    domains = [TUNNELS, DASHBOARD, API] if vercel else [TUNNELS, DASHBOARD]
+    subprocess.run([tmp / "init-env.sh", *domains], check=True, stdout=subprocess.DEVNULL)
     env_file = tmp / ".env"
     assert env_file.stat().st_mode & 0o077 == 0, "the secrets must be private"
     env = {**os.environ, "LETSENCRYPT_DIR": str(tmp)}
     base = [
         "docker", "compose", "--project-name", PROJECT, "--env-file", str(env_file),
-        "-f", str(DOCKER / "compose.yml"), "-f", str(DOCKER / "compose.smoke.yml"),
+        "-f", str(DOCKER / "compose.yml"),
+        *(["-f", str(DOCKER / "compose.vercel.yml")] if vercel else []),
+        "-f", str(DOCKER / "compose.smoke.yml"),
     ]  # fmt: skip
 
     def compose(*args: str, **kw: Any) -> str:
@@ -200,7 +204,33 @@ def main() -> None:
         if options.bench:
             return bench(ca)
         check(ca, compose, server.server_port)
+    if not options.keep:
+        # Reuse the images with the Vercel overlay and a clean database.
+        with stack(False, False, vercel=True) as (ca, compose):
+            check_vercel(ca, compose)
     print("Everything works.")
+
+
+def check_vercel(ca: Path, compose: Callable[..., str]) -> None:
+    values = dict(line.split("=", 1) for line in (ca.parent / ".env").read_text().splitlines() if "=" in line)
+    assert values["COMPOSE_FILE"] == "compose.yml:compose.vercel.yml"
+    assert "dashboard" not in compose("config", "--services").splitlines()
+    assert compose("exec", "-T", "backend", "printenv", "DEVTUNNEL_DASHBOARD_URL").strip() == f"https://{DASHBOARD}"
+    with httpx.Client(transport=Site(ca), base_url=f"https://{API}", timeout=20) as client:
+        assert client.get("/healthz").json() == {"status": "ok"}
+        assert client.get("/api/v1/me").status_code == 403
+        client.headers["X-DevTunnel-Dashboard-Token"] = values["DEVTUNNEL_API_TOKEN"]
+        for path in ("/internal/v1/sync", "/recorder/v1/recording", "/agent/v1/whoami", "/docs", "/metrics"):
+            assert client.get(path).status_code == 404, path
+        assert client.get("/api/v1/me").status_code == 401
+        login = {"email": "split@example.com", "password": "test-only-password"}
+        assert client.post("/api/v1/auth/signup", json=login).status_code == 200
+        response = client.post("/api/v1/auth/login", json=login)
+        assert response.status_code == 200
+        client.headers["Authorization"] = "Bearer " + response.json()["access_token"]
+        assert client.get("/api/v1/me").json()["email"] == login["email"]
+        assert client.get("/api/v1/workspaces").json() == []
+    step("Vercel API proxy checks the dashboard token, supports sign-in and keeps internal routes private")
 
 
 def check(ca: Path, compose: Callable[..., str], port: int) -> None:

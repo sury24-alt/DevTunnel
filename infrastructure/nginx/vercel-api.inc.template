@@ -1,0 +1,26 @@
+# Included only on the API hostname. The dashboard service runs on Vercel.
+set $api backend:8000;
+
+location = /healthz {
+    proxy_pass_request_headers off;
+    proxy_pass http://$api;
+}
+
+location ^~ /api/v1/ {
+    if ($http_x_devtunnel_dashboard_token != "${DEVTUNNEL_API_TOKEN}") {
+        return 403;
+    }
+
+    # Only the authenticated dashboard may supply the original client IP.
+    # Do not send the proxy token or browser cookies to FastAPI.
+    proxy_pass_request_headers off;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header Content-Type application/json;
+    proxy_set_header X-Forwarded-For $http_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_pass http://$api;
+}
+
+location / {
+    return 404;
+}

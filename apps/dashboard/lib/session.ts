@@ -54,6 +54,9 @@ export async function backend(req: NextRequest, path: string, init: RequestInit 
     return Response.json({ error: "configure DEVTUNNEL_API_URL with the FastAPI backend address" }, { status: 503 });
   }
   const headers = new Headers({ "Content-Type": "application/json" });
+  // Only the server knows the shared key for the optional Vercel proxy.
+  const proxyToken = process.env.DEVTUNNEL_API_TOKEN?.trim();
+  if (proxyToken) headers.set("X-DevTunnel-Dashboard-Token", proxyToken);
   if (token) headers.set("Authorization", `Bearer ${token}`);
   const from = req.headers.get("x-forwarded-for");
   if (from) headers.set("X-Forwarded-For", from);

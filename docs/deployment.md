@@ -16,13 +16,60 @@ dashboard only. Sign-in needs the FastAPI service, PostgreSQL, Redis and the
 production authentication settings. Tunnels also need the gateway. If you
 want the whole stack on one machine, follow the Docker instructions below.
 
+### Run the backend on your Linux server
+
+Use Docker Compose 2.24.4 or later. The [Vercel overlay](../infrastructure/docker/compose.vercel.yml)
+runs the existing services without a second Next.js instance. Nginx sends the
+API host to FastAPI, with a separate token for requests from the dashboard.
+
+1. Point `api.example.org`, `tunnels.example.org` and `*.tunnels.example.org`
+   to your server. Replace these names with yours. Keep the dashboard on
+   Vercel, outside the tunnel domain. Open TCP 80 and 443 for Nginx.
+2. Obtain certificates using the DNS challenge in the certificates section
+   below. One certificate must cover `tunnels.example.org` and
+   `*.tunnels.example.org`, the other must cover `api.example.org`. Use the
+   corresponding names for the directories under `/etc/letsencrypt/live/`.
+   Vercel handles the dashboard certificate.
+3. Set the Supabase site URL to the dashboard HTTPS origin. Follow the
+   Supabase signing key and email settings below.
+4. In a fresh checkout on the server, run the commands below. Replace
+   `my-app.vercel.app` with the production dashboard hostname. The third
+   hostname selects the Vercel overlay in the generated private `.env`.
+
+```sh
+cd infrastructure/docker
+./init-env.sh tunnels.example.org my-app.vercel.app api.example.org
+nano .env  # fill in SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY
+docker compose config --quiet
+docker compose up --detach --build --wait
+docker compose ps
+curl -fsS https://api.example.org/healthz
+curl -fsS https://tunnels.example.org/healthz
+```
+
+Both health checks should return an OK status. Keep `.env` on your server
+and back it up privately. Run subsequent Compose commands in the same folder.
+Never post this file, the output of plain `docker compose config`, or any
+secret in chat. Use the settings below to connect the dashboard. Only
+`/healthz` is public on the API host. Requests under `/api/v1/` require
+the proxy token, and authenticated routes also require a user session.
+The gateway, worker and database credentials stay on the server.
+
+### Connect the dashboard
+
 For a separately hosted API, set these **server-side** variables in the
 dashboard project, then redeploy the affected environment.
 
 | Variable | Example | Purpose |
 | --- | --- | --- |
 | `DEVTUNNEL_API_URL` | `https://api.example.org` | HTTPS address of the DevTunnel FastAPI service reachable from the dashboard server |
+| `DEVTUNNEL_API_TOKEN` | Copy privately from the server's `.env` | Required only for the Vercel overlay. Store as a sensitive Production variable and keep it out of browser code. |
 | `DEVTUNNEL_DASHBOARD_URL` | `https://my-app.vercel.app` | Exact browser origin allowed to submit forms, including the scheme |
+
+Use a dashboard build with proxy token support. A direct request without the
+token to `https://api.example.org/api/v1/me` should return HTTP 403. If the
+dashboard also receives a proxy 403, check that the two token values match
+and that the dashboard was redeployed after saving them.
 
 The dashboard appends `/api/v1` itself. Use a trusted API address because it
 receives sign-in credentials. A Supabase project URL, the Go gateway, the
