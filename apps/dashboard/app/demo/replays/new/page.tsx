@@ -76,7 +76,7 @@ function Form({ request: r }: { request: RequestDetail }) {
           request_id: r.id,
           host,
           path,
-          headers: headers.filter(([k]) => k.trim()).map(([k, v]) => [k.trim(), v]),
+          headers: headers.filter(([k]) => k.trim()).map(([k, v]): [string, string] => [k.trim(), v]),
           body: body || null,
         });
         if (made) router.push(`/demo/replays/${made.id}`);

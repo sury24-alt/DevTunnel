@@ -5,12 +5,14 @@ import { toast } from "sonner";
 import type {
   AccessLink,
   ApiKey,
+  Exchange,
   FaultKind,
   Invite,
   RecordingCreated,
   ReplayDetail,
   Role,
   Route,
+  Run,
   TestDetail,
   TestStep,
   Tunnel,
@@ -641,9 +643,9 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
       if (!existing) return;
       const passed = existing.runs.length % 2 === 1;
       const now = new Date().toISOString();
-      const run = {
+      const run: Run = {
         id: `run-demo-${state.nextSeq + 1}`,
-        status: passed ? ("passed" as const) : ("failed" as const),
+        status: passed ? "passed" : "failed",
         started_by: DEMO_USER.email,
         failed_step: passed ? null : Math.max(0, existing.steps.length - 1),
         message: passed
@@ -689,7 +691,7 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
       const origReq = workspaceData.requests.find((r) => r.id === input.request_id);
       if (!origReq) return null;
       const now = new Date().toISOString();
-      const original = {
+      const original: Exchange = {
         host: origReq.host,
         at: origReq.at,
         method: origReq.method,
@@ -701,7 +703,7 @@ export function DemoProvider({ children }: { children: React.ReactNode }) {
         response: origReq.response,
       };
       const simulatedStatus = origReq.status >= 500 ? 200 : origReq.status;
-      const result = {
+      const result: Exchange = {
         host: input.host,
         at: now,
         method: origReq.method,

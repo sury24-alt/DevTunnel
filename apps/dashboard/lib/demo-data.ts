@@ -222,8 +222,8 @@ export function computeComparison(original: Exchange, result: Exchange, ignore: 
     });
   }
 
-  const origHeaders = new Map(original.response.headers.map(([k, v]) => [k.toLowerCase(), v]));
-  const resHeaders = new Map(result.response.headers.map(([k, v]) => [k.toLowerCase(), v]));
+  const origHeaders = new Map(original.response.headers.map(([k, v]): [string, string] => [k.toLowerCase(), v]));
+  const resHeaders = new Map(result.response.headers.map(([k, v]): [string, string] => [k.toLowerCase(), v]));
   for (const key of new Set([...origHeaders.keys(), ...resHeaders.keys()])) {
     if (VOLATILE_HEADERS.has(key)) continue;
     const before = origHeaders.get(key) ?? null;
