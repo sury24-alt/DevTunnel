@@ -1,0 +1,41 @@
+# Dashboard only. No paid Postgres, gateway, worker or disk.
+services:
+  - type: keyvalue
+    name: devtunnel-redis
+    region: singapore
+    plan: free
+    ipAllowList: []
+  - type: web
+    name: devtunnel-api
+    region: singapore
+    plan: free
+    runtime: docker
+    dockerfilePath: ./infrastructure/docker/backend.Dockerfile
+    dockerContext: .
+    dockerCommand: python -m backend.render
+    autoDeployTrigger: "off"
+    healthCheckPath: /healthz
+    envVars:
+      - key: DEVTUNNEL_REDIS_URL
+        fromService:
+          type: keyvalue
+          name: devtunnel-redis
+          property: connectionString
+      - key: DEVTUNNEL_DASHBOARD_URL
+        value: https://dev-tunnel-ten.vercel.app
+      - key: DEVTUNNEL_PUBLIC_URL
+        value: https://tunnels.invalid
+      - key: DEVTUNNEL_DATABASE_URL
+        sync: false
+      - key: DEVTUNNEL_SUPABASE_URL
+        sync: false
+      - key: DEVTUNNEL_SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: DEVTUNNEL_API_TOKEN
+        generateValue: true
+      - key: DEVTUNNEL_SIGNING_SECRET
+        generateValue: true
+      - key: DEVTUNNEL_GATEWAY_TOKEN
+        generateValue: true
+      - key: DEVTUNNEL_S3_SECRET_KEY
+        generateValue: true

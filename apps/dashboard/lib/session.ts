@@ -1,18 +1,24 @@
 import "server-only";
 import { cookies } from "next/headers";
 import type { NextRequest } from "next/server";
+import { deployment } from "@/lib/deployment";
 
 // The browser never sees the tokens. They live in HttpOnly cookies, and the
 // dashboard's server adds them to each request to the backend.
 
-const API = (process.env.DEVTUNNEL_API_URL ?? "http://127.0.0.1:8000").replace(/\/$/, "");
-const SITE = new URL(process.env.DEVTUNNEL_DASHBOARD_URL ?? "http://localhost:3001");
-const secure = SITE.protocol === "https:";
+const { origin, base, secure } = deployment(process.env);
 const prefix = secure ? "__Host-" : "";
 const ACCESS = `${prefix}devtunnel_session`;
 const REFRESH = `${prefix}devtunnel_refresh`;
 
 export type Session = { access_token: string; refresh_token: string; expires_in: number };
+
+export function isSession(value: unknown): value is Session {
+  const s = value as Partial<Session> | null;
+  return typeof s?.access_token === "string" && s.access_token.length > 0 &&
+    typeof s.refresh_token === "string" && s.refresh_token.length > 0 &&
+    typeof s.expires_in === "number" && Number.isSafeInteger(s.expires_in) && s.expires_in > 0;
+}
 
 const cookie = { httpOnly: true, secure, sameSite: "lax", path: "/" } as const;
 
@@ -38,17 +44,28 @@ export async function accessToken() {
  * applications behind tunnels may share this site's parent domain.
  */
 export function foreignOrigin(req: NextRequest): Response | null {
-  if (req.headers.get("origin") === SITE.origin) return null;
-  return Response.json({ error: `open the dashboard at ${SITE.origin}` }, { status: 403 });
+  if (!origin) return Response.json({ error: "check DEVTUNNEL_DASHBOARD_URL in the dashboard settings" }, { status: 503 });
+  if (req.headers.get("origin") === origin) return null;
+  return Response.json({ error: `open the dashboard at ${origin}` }, { status: 403 });
 }
 
 export async function backend(req: NextRequest, path: string, init: RequestInit = {}, token?: string): Promise<Response> {
+  if (!base) {
+    return Response.json({ error: "configure DEVTUNNEL_API_URL with the FastAPI backend address" }, { status: 503 });
+  }
   const headers = new Headers({ "Content-Type": "application/json" });
+  // Only the server knows the shared key for the optional Vercel proxy.
+  const proxyToken = process.env.DEVTUNNEL_API_TOKEN?.trim();
+  if (proxyToken) headers.set("X-DevTunnel-Dashboard-Token", proxyToken);
   if (token) headers.set("Authorization", `Bearer ${token}`);
   const from = req.headers.get("x-forwarded-for");
   if (from) headers.set("X-Forwarded-For", from);
   try {
-    return await fetch(API + path, { ...init, headers, cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(20_000) });
+    const response = await fetch(base + path, { ...init, headers, cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(20_000) });
+    if (response.status >= 300 && response.status < 400) {
+      return Response.json({ error: "the backend redirected the request. Check DEVTUNNEL_API_URL" }, { status: 502 });
+    }
+    return response;
   } catch {
     return Response.json({ error: "the DevTunnel backend is unreachable" }, { status: 502 });
   }
@@ -65,7 +82,11 @@ export async function refresh(req: NextRequest): Promise<string | number> {
   let work = refreshing.get(token);
   if (!work) {
     work = backend(req, "/api/v1/auth/refresh", { method: "POST", body: JSON.stringify({ refresh_token: token }) }).then(
-      async (r) => (r.ok ? ((await r.json()) as Session) : r.status),
+      async (r) => {
+        if (!r.ok) return r.status;
+        const session: unknown = await r.json().catch(() => null);
+        return isSession(session) ? session : 502;
+      },
     );
     refreshing.set(token, work);
     setTimeout(() => refreshing.delete(token), 10_000);

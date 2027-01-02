@@ -46,6 +46,7 @@ services:
       DASHBOARD_DOMAIN: ${DASHBOARD_DOMAIN}
     volumes:
       - ../nginx/production.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ../nginx/dashboard.inc.template:/etc/nginx/templates/dashboard.inc.template:ro
       - ${LETSENCRYPT_DIR:-/etc/letsencrypt}:/etc/letsencrypt:ro
     networks: [edge]
     depends_on:
